@@ -1,5 +1,6 @@
 node_modules/
 dist/
+media/viewer.js
 .claude/
 *.vsix
 *.tsbuildinfo
@@ -7,6 +8,7 @@ dist/
 # Trees are data, not source. The ones under examples/ are small and hand-kept.
 *.raptor-tree.json
 !examples/*.raptor-tree.json
+!docs/*.raptor-tree.json
 
 # Never commit foreign RAPTOR dumps: they may be confidential, and a pickle from an
 # untrusted source is a liability even though our reader cannot execute it.

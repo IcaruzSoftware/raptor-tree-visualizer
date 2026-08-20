@@ -27,21 +27,51 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=20",
+    "vscode": "^1.85.0"
   },
   "bin": {
     "raptor-tree": "dist/cli.js"
   },
   "scripts": {
     "prepare": "npm run build",
-    "build": "tsc",
+    "build": "tsc && npm run bundle",
+    "bundle": "npm run bundle:view && npm run bundle:ext",
+    "bundle:view": "esbuild src/view/app.ts --bundle --outfile=media/viewer.js --format=iife --target=es2022 --log-level=warning",
+    "bundle:ext": "esbuild src/extension/index.ts --bundle --outfile=dist/extension.cjs --format=cjs --platform=node --target=node20 --external:vscode --log-level=warning",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "dev": "npm run build && node scripts/serve.js ."
+    "dev": "npm run build && node scripts/serve.js .",
+    "package": "npx --yes @vscode/vsce package --no-dependencies --baseImagesUrl https://raw.githubusercontent.com/IcaruzSoftware/raptor-tree-visualizer/main/"
   },
   "devDependencies": {
     "@types/node": "^22.20.1",
+    "@types/vscode": "1.85.0",
+    "esbuild": "0.28.2",
     "typescript": "^5.6.3",
     "vitest": "^4.1.11"
+  },
+  "main": "dist/extension.cjs",
+  "icon": "icon.png",
+  "activationEvents": [],
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "raptorTree.viewer",
+        "displayName": "RAPTOR Tree",
+        "selector": [
+          {
+            "filenamePattern": "*.raptor-tree.json"
+          }
+        ],
+        "priority": "default"
+      }
+    ],
+    "commands": [
+      {
+        "command": "raptorTree.openExample",
+        "title": "RAPTOR: Open example tree"
+      }
+    ]
   }
 }

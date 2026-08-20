@@ -179,6 +179,31 @@ Labels are click targets, not just decoration. A leaf is a two-pixel dot and its
 two hundred pixels wide, so hit-testing checks the drawn label rectangles before the dots —
 otherwise clicking a name you can plainly read does nothing until you zoom right in.
 
+### In VS Code
+
+The extension registers a custom editor for `*.raptor-tree.json`, so opening one shows the
+graph instead of raw JSON. Editing the file in a normal text editor updates the view live,
+because the editor is backed by the same `TextDocument`.
+
+To run it from a clone:
+
+```bash
+npm install     # builds both bundles via `prepare`
+```
+
+Then press **F5** in VS Code. That opens a second window — the Extension Development Host —
+with the extension loaded; no installing and no packaging. Open any `*.raptor-tree.json`
+there, or run **RAPTOR: Open example tree** from the command palette.
+
+To build an installable `.vsix`:
+
+```bash
+npm run package
+```
+
+The webview is a single bundled script under a strict CSP: `default-src 'none'`, one script
+allowed by nonce, no network access of any kind. Nothing about a tree leaves the machine.
+
 ### Searching
 
 Searching does two things at once, and they answer different questions.
@@ -357,6 +382,20 @@ years. Protocol 0 and 1 are text-based and rejected by name.
 
 One honest caveat: the reader cannot execute anything, but that is not a licence to trust
 a file's *contents*. A hostile pickle can still describe a tree designed to mislead you.
+
+## Documentation
+
+| For | Read |
+|---|---|
+| using the tool | this README |
+| changing it | [`CONTEXT.md`](CONTEXT.md) — what the project is, how it is put together, which decisions carry the design, what has been measured, and which mistakes were made and why |
+| reading the same thing as a graph | [`docs/context.raptor-tree.json`](docs/context.raptor-tree.json) — open it with the viewer |
+| what comes next | [`ROADMAP.md`](ROADMAP.md) |
+
+The last two are generated from one source, [`scripts/context.py`](scripts/context.py), so
+they cannot drift; a test checks that every heading in the tree still appears in the prose.
+The handoff document being a tree in this project's own format also makes it a working
+example of the format — 90 nodes, four levels, with a summary at every level.
 
 ## Contributing
 

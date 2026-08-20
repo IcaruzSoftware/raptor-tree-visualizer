@@ -450,6 +450,45 @@ for (const type of ["dragover", "drop"] as const) {
   });
 }
 
+// --- resizable panels --------------------------------------------------------
+
+/**
+ * Drag a panel edge to resize it. The widths live in CSS custom properties, so the layout
+ * stays declarative and the default remains viewport-relative — a fixed 380 px panel left
+ * only 500 px of canvas on a 1080p screen.
+ */
+function makeResizable(grip: HTMLElement, property: string, edge: "left" | "right"): void {
+  grip.addEventListener("pointerdown", (event) => {
+    event.preventDefault();
+    grip.setPointerCapture(event.pointerId);
+    grip.classList.add("dragging");
+
+    const move = (moveEvent: PointerEvent) => {
+      const width = edge === "right" ? moveEvent.clientX : window.innerWidth - moveEvent.clientX;
+      // Leave the canvas at least half the window; a panel wider than the graph is useless.
+      const limit = Math.min(640, window.innerWidth / 2);
+      document.body.style.setProperty(property, `${Math.round(Math.min(Math.max(width, 160), limit))}px`);
+    };
+    const stop = () => {
+      grip.classList.remove("dragging");
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", stop);
+      state.dirty = true;
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", stop);
+  });
+
+  // Double-click restores the responsive default.
+  grip.addEventListener("dblclick", () => {
+    document.body.style.removeProperty(property);
+    state.dirty = true;
+  });
+}
+
+makeResizable(el<HTMLElement>("grip-results"), "--results", "right");
+makeResizable(el<HTMLElement>("grip-detail"), "--detail", "left");
+
 // --- frame loop --------------------------------------------------------------
 
 function resize(): void {
@@ -520,5 +559,24 @@ new ResizeObserver(resize).observe(canvas);
 resize();
 requestAnimationFrame(frame);
 
-const requested = new URLSearchParams(location.search).get("file");
-void loadUrl(requested ?? EXAMPLE, !requested);
+/**
+ * Inside a VS Code webview the file arrives by message, because the webview cannot read the
+ * workspace and `fetch` has nothing to fetch. Everywhere else the page loads it itself.
+ */
+declare function acquireVsCodeApi(): { postMessage(message: unknown): void };
+
+if (typeof acquireVsCodeApi === "function") {
+  const host = acquireVsCodeApi();
+  document.body.classList.add("embedded");
+  window.addEventListener("message", (event: MessageEvent<{ type?: string; name?: string; text?: string }>) => {
+    const message = event.data;
+    if (message?.type === "tree" && typeof message.text === "string") {
+      open(message.name ?? "document", message.text);
+    }
+  });
+  // The host must not post before this listener exists, so it waits for this.
+  host.postMessage({ type: "ready" });
+} else {
+  const requested = new URLSearchParams(location.search).get("file");
+  void loadUrl(requested ?? EXAMPLE, !requested);
+}

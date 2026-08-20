@@ -1,0 +1,22 @@
+# Everything that built the extension, rather than the extension itself.
+src/**
+test/**
+scripts/**
+docs/**
+.github/**
+.vscode/**
+.claude/**
+node_modules/**
+*.ts
+tsconfig.json
+.gitignore
+CHANGELOG.md
+*.vsix
+
+# The webview is bundled, so only the bundle ships — not the compiled module graph
+# behind it, and not the CLI, which belongs to the npm package.
+dist/**
+!dist/extension.cjs
+
+# The standalone page is not part of the extension.
+index.html

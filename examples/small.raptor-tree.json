@@ -1,0 +1,69 @@
+{
+  "raptorTreeVersion": 1,
+  "source": "handwritten",
+  "created": "2026-08-20T09:00:00Z",
+  "trees": [
+    {
+      "name": "raptor-explained",
+      "roots": ["r"],
+      "nodes": [
+        {
+          "id": "r",
+          "level": 2,
+          "text": "RAPTOR indexes a corpus hierarchically rather than flat: it builds a tree bottom-up, then retrieves across several levels of abstraction at once.",
+          "children": ["build", "query"],
+          "meta": { "title": "Overview" }
+        },
+        {
+          "id": "build",
+          "level": 1,
+          "text": "Chunks are embedded, clustered, and each cluster is summarised. The summaries form the next level up, and the process repeats.",
+          "children": ["chunk", "cluster", "summarise"],
+          "meta": { "title": "Building the tree" }
+        },
+        {
+          "id": "query",
+          "level": 1,
+          "text": "Leaves and summaries are both retrievable, so a question about a detail hits a leaf while a question about the whole hits a node further up.",
+          "children": ["collapsed", "traversal"],
+          "meta": { "title": "Querying" }
+        },
+        {
+          "id": "chunk",
+          "level": 0,
+          "text": "Split the text into chunks and embed each one. These chunks are the leaves, level 0.",
+          "children": [],
+          "meta": { "title": "Chunk and embed" }
+        },
+        {
+          "id": "cluster",
+          "level": 0,
+          "text": "Cluster similar chunks, usually with a Gaussian mixture so a chunk covering two topics can belong to both.",
+          "children": [],
+          "meta": { "title": "Cluster" }
+        },
+        {
+          "id": "summarise",
+          "level": 0,
+          "text": "Summarise each cluster with a language model. This is where flaws creep in: a summary that does not summarise stays hidden unless you look at the tree.",
+          "children": [],
+          "meta": { "title": "Summarise" }
+        },
+        {
+          "id": "collapsed",
+          "level": 0,
+          "text": "Collapsed-tree retrieval puts every node of every level into one vector space and searches them together.",
+          "children": [],
+          "meta": { "title": "Collapsed tree" }
+        },
+        {
+          "id": "traversal",
+          "level": 0,
+          "text": "Tree traversal descends from the roots, keeping only the best matches per level. Faster, but it discards early.",
+          "children": [],
+          "meta": { "title": "Tree traversal" }
+        }
+      ]
+    }
+  ]
+}

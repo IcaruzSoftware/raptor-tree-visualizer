@@ -1,0 +1,24 @@
+{
+  "raptorTreeVersion": 1,
+  "source": "handwritten",
+  "created": "2026-08-20T09:00:00Z",
+  "trees": [
+    {
+      "name": "flawed-on-purpose",
+      "roots": ["r"],
+      "nodes": [
+        {
+          "id": "r",
+          "level": 2,
+          "text": "Every flaw here is a warning, not an error, so the tree still opens. That is the point: the odd tree is the one worth looking at.",
+          "children": ["a", "b", "gone"]
+        },
+        { "id": "a", "level": 1, "text": "Shares a child with its sibling.", "children": ["shared"] },
+        { "id": "b", "level": 1, "text": "", "children": ["shared", "leaf"] },
+        { "id": "shared", "level": 0, "text": "Two parents, so this appears twice.", "children": [] },
+        { "id": "leaf", "level": 0, "text": "An ordinary leaf.", "children": [] },
+        { "id": "orphan", "level": 0, "text": "No parent, not a root. Invisible without the warning.", "children": [] }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+node_modules/
+dist/
+.claude/
+*.vsix
+*.tsbuildinfo
+
+# Trees are data, not source. The ones under examples/ are small and hand-kept.
+*.raptor-tree.json
+!examples/*.raptor-tree.json
+
+# Never commit foreign RAPTOR dumps: they may be confidential, and a pickle from an
+# untrusted source is a liability even though our reader cannot execute it.
+*.jsonl
+*.pkl
+*.pickle
+*.npy
+# The fixtures under test/ are ours, built by test/fixtures/make.py, and tiny.
+!test/fixtures/*.pkl

@@ -92,7 +92,9 @@ function asDict(value: unknown, what: string): Map<unknown, unknown> {
 
 function listOf(value: unknown, what: string): unknown[] {
   if (Array.isArray(value)) return value;
-  if (value instanceof Map) return [...value.values()]; // some upstream versions keep Dict[int, Node] here
+  // Upstream's TreeBuilder actually assigns Dict[int, Node] to root_nodes and leaf_nodes; only
+  // ClusterTreeBuilder's discarded local Tree uses lists. Both spellings occur, so accept both.
+  if (value instanceof Map) return [...value.values()];
   throw new FormatError(`${what} is ${describe(value)}, expected a list of nodes`);
 }
 

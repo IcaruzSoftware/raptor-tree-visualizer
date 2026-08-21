@@ -9,8 +9,9 @@ Format-agnostic: it does not care which implementation built the tree.
 
 > **Status:** the standalone viewer is complete and verified against real data — format,
 > validator, radial renderer, redaction, and adapters for the official implementation and
-> for JSONL dumps. The VS Code extension is the next piece; until then the viewer runs as a
-> local page.
+> for JSONL dumps. The VS Code extension opens both `*.raptor-tree.json` and the official
+> implementation's `*.pkl`, and runs from a clone with **F5**; it is not on the marketplace
+> yet.
 
 ![The viewer showing a 43-node tree about strawberries, with a leaf selected, its path to the root drawn in white, and the detail panel showing the node's full text](docs/ui-path.png)
 
@@ -34,9 +35,9 @@ at all:
 
 | Implementation | What ends up on disk |
 |---|---|
-| [`parthsarthi03/raptor`](https://github.com/parthsarthi03/raptor) (original) | A binary `pickle` of a `Tree` object: `all_nodes`, `root_nodes`, `leaf_nodes`, `num_layers`, `layer_to_nodes`; each `Node` has `index`, `text`, `children: Set[int]`, `embeddings` |
-| LlamaIndex `RaptorPack` | **No tree.** All nodes flat in a vector store; the hierarchy survives only as `level` and `parent_id` metadata |
-| LangChain cookbook | **Nothing.** The structure is never persisted |
+| [`parthsarthi03/raptor`](https://github.com/parthsarthi03/raptor) (original) | A binary `pickle` of a `Tree` object: `all_nodes`, `root_nodes`, `leaf_nodes`, `num_layers`, `layer_to_nodes`; each `Node` has `index`, `text`, `children: Set[int]`, `embeddings`. `save()` is a bare `pickle.dump` with no wrapper and no extension enforced — the demo writes `demo/cinderella` |
+| LlamaIndex `RaptorPack` | **No tree.** All nodes flat in a vector store, plus `docstore.json` / `index_store.json` / `default__vector_store.json`; the hierarchy survives only as `level` on summaries and `parent_id` on children — no child list |
+| LangChain cookbook | **Nothing.** `Chroma.from_texts` without a `persist_directory`; the structure never reaches disk |
 
 ### And no format-agnostic viewer
 
@@ -185,6 +186,35 @@ The extension registers a custom editor for `*.raptor-tree.json`, so opening one
 graph instead of raw JSON. Editing the file in a normal text editor updates the view live,
 because the editor is backed by the same `TextDocument`.
 
+A `tree.pkl` from the official implementation opens directly, with no conversion step: run
+**RAPTOR: Open tree…** from the command palette and pick it, or open the file and choose
+**View: Reopen with** → **RAPTOR Tree (pickle)**. The bytes are read and turned
+into a tree in memory by the same opcode interpreter the CLI uses, so nothing in the file is
+executed and nothing is written to disk. The editor is offered rather than default, because
+`.pkl` is a generic extension and hijacking every pickle on the machine would be rude; a
+file that is not a RAPTOR tree is refused with the reader's own message, shown in the editor
+rather than thrown, so there is a way back out.
+
+If you work with RAPTOR trees daily and want a double-click to be enough, claim `.pkl` on
+your own machine — either the **Configure default editor for '\*.pkl'…** entry at the bottom
+of *Reopen with*, or in `settings.json`:
+
+```json
+"workbench.editorAssociations": {
+  "*.pkl": "raptorTree.pickle",
+  "*.pickle": "raptorTree.pickle"
+}
+```
+
+That overrides the manifest's priority, so a double-click goes straight to the tree with no
+"Open Anyway" step. Set it per workspace rather than per user if the machine also holds
+pickles that are not trees.
+
+This also covers the save the patterns cannot: a custom editor is matched by filename, and
+`RetrievalAugmentation.save()` enforces no extension at all — the official demo writes
+`demo/cinderella`. **RAPTOR: Open tree…** passes the view type explicitly, so it opens a file
+with any name at all.
+
 To run it from a clone:
 
 ```bash
@@ -193,7 +223,8 @@ npm install     # builds both bundles via `prepare`
 
 Then press **F5** in VS Code. That opens a second window — the Extension Development Host —
 with the extension loaded; no installing and no packaging. Open any `*.raptor-tree.json`
-there, or run **RAPTOR: Open example tree** from the command palette.
+there, or run **RAPTOR: Open tree…** or **RAPTOR: Open example tree** from the command
+palette.
 
 To build an installable `.vsix`:
 

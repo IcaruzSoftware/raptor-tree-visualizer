@@ -3,52 +3,49 @@
 Ordered by how much each item widens who can use the tool. [`CONTEXT.md`](CONTEXT.md)
 explains the design and the mistakes already made; this is what has not been done yet.
 
-## 1. Open the formats people actually have
+## Done: open the formats people actually have
 
-**The gap.** The extension registers a custom editor for `*.raptor-tree.json`, a format
-that only exists because this project invented it. Someone running the official
-implementation has a `tree.pkl` written by `RetrievalAugmentation.save()`, so today they
-must convert with the CLI before the extension does anything at all. That halves the point
-of shipping an extension.
+`raptorTree.pickle` is a `CustomReadonlyEditorProvider` for `*.pkl` and `*.pickle` with
+`priority: "option"`, registered alongside the unchanged `*.raptor-tree.json` editor.
+`openCustomDocument` reads the bytes with `vscode.workspace.fs.readFile`, converts them
+with `readOfficialTree`, and hands the webview the same `{type:"tree", name, text}` message
+the JSON path sends — the renderer needed no change. A pickle the reader refuses is reported
+rather than thrown: the editor opens on a page carrying the reader's own message and the way
+back out, because anyone who points `workbench.editorAssociations` at this editor sends every
+pickle here, models included, and a thrown error would leave them with VS Code's generic
+failure and no hint.
 
-Everything needed already exists: `src/adapters/pickle.ts` reads protocols 2–5 without
-executing anything, and `src/adapters/official.ts` rebuilds a tree from it. Only the editor
-registration is missing.
+Kept in mind for whoever touches it: `CustomTextEditorProvider` **cannot** be used for a
+pickle. It is backed by a `TextDocument`, which decodes the file as text and destroys
+binary content. Read-only is not a limitation either — this project never writes pickles.
 
-**What to do**
+Discoverability is the palette's job, not the manifest's: **RAPTOR: Open tree…** picks a file
+and passes the view type to `vscode.openWith` explicitly, which also opens a save that carries
+no extension at all — the official demo's `demo/cinderella`, which no `filenamePattern` can
+match. Priority stays `option` on purpose: `.pkl` belongs to every pickle Python ever wrote,
+and an extension that makes itself the default way to open one is a bad guest. A reader who
+wants a double-click claims it with `workbench.editorAssociations`, documented in the README.
 
-- Register a *second* provider for `*.pkl` and `*.pickle` with `priority: "option"`, so the
-  editor is offered through **View: Reopen with** rather than claiming every pickle on the
-  machine. `"default"` would hijack unrelated files.
-- Read the bytes, run them through `readOfficialTree`, and hand the resulting tree to the
-  webview in the same shape the current path sends — the renderer needs no changes.
-- Keep the existing `*.raptor-tree.json` editor as it is.
+Verified by hand in the Extension Development Host: a 43-node pickle draws through **View:
+Reopen with**.
 
-**The trap that will cost an hour if missed**
-
-`CustomTextEditorProvider` **cannot** be used here. It is backed by a `TextDocument`, which
-decodes the file as text and destroys binary content. Binary formats need
-`CustomReadonlyEditorProvider` (read-only is right — we never write pickles) with an
-`openCustomDocument` that reads the bytes itself, typically via
-`vscode.workspace.fs.readFile`. Both providers can be registered side by side from the same
-`activate`.
-
-**Acceptance**
-
-- `test/fixtures/tree-proto4.pkl` opens as a graph through *Reopen with*.
-- `test/fixtures/malicious.pkl` is refused with the reader's message and creates no file.
-- Opening an unrelated `.pkl` does *not* silently pick our editor.
-- A test in the style of `test/extension.test.ts` asserts both providers are registered and
-  that the manifest announces exactly them.
-
-## 2. A LlamaIndex adapter
+## 1. A LlamaIndex adapter
 
 `RaptorPack` stores no tree: nodes go flat into a vector store and the hierarchy survives
-only as `level` and `parent_id` metadata. Two consequences:
+only as metadata. Read out of the `llama-index-packs-raptor` 0.4.2 source rather than the
+documentation:
 
-- The hierarchy has to be rebuilt from that metadata, and **the field names differ by vector
-  store**. This is still a guess and must be checked against a real persist directory before
-  it is trusted. Do not write it from the documentation alone.
+- Summary nodes are created with `metadata={"level": level}`, and each child gets
+  `node.metadata["parent_id"] = summary_doc.id_`. There is **no child list** — every edge has
+  to be inverted out of `parent_id`, and only summaries carry `level`.
+- `RaptorRetriever.persist(persist_dir)` delegates to `StorageContext.persist`, which writes
+  `docstore.json`, `index_store.json`, `graph_store.json` and `default__vector_store.json`
+  (default store: the in-memory `SimpleVectorStore`). `docstore.json` is keyed
+  `docstore/data`, `docstore/metadata`, `docstore/ref_doc_info`.
+- **Still to check against a real persist directory before it is trusted.** Reading the
+  package source settles the field names the pack sets; it does not settle what a different
+  vector store (Chroma and friends) leaves in `docstore.json`, and that is where the adapter
+  would break.
 - A persist directory is a *folder*, and a custom editor cannot open a folder. This needs a
   command — `RAPTOR: Open LlamaIndex index…` — with a folder picker, converting to a tree in
   memory and opening it in a webview.
@@ -57,7 +54,7 @@ Roots here are the nodes without a `parent_id`, which is the one case where
 `deriveRoots`-by-parent is correct rather than wrong; see the pitfalls section of
 `CONTEXT.md` for why that distinction matters.
 
-## 3. Publish
+## 2. Publish
 
 - **Marketplace:** publisher `IcaruzSoftware` is already reserved in `package.json`. Needs a
   Microsoft account and an Azure DevOps organisation, then `vsce login` and `vsce publish`.
@@ -65,15 +62,16 @@ Roots here are the nodes without a `parent_id`, which is the one case where
   authentication rather than a PAT if this happens later.
 - **Open VSX** (`open-vsx.org`) as well, so users of VSCodium, Gitpod and Theia can install
   it. Needs only an Eclipse Foundation account.
-- Add a `CHANGELOG.md` entry for the extension and bump the version. `1.0.0` currently
-  describes the standalone viewer only.
+- The `CHANGELOG.md` entry for the extension exists as an unreleased `1.1.0` section. Decide
+  the version before publishing and set `package.json` to match.
 
 ## Smaller open items
 
 - **The 50 MB question.** The extension sends `document.getText()` to the webview. On a 50 MB
   tree that serialisation may stall; it has not been tried. If it does, hand the webview an
   `asWebviewUri` for the file and `fetch` it there, with `localResourceRoots` pointing at the
-  file's folder. Item 1 makes this more pressing, since pickles are read as bytes anyway.
+  file's folder. The pickle editor makes this more pressing, since it holds the bytes and the
+  converted tree in the extension host and then sends the tree as one JSON string.
 - **A sidebar tree view.** The original plan had a `TreeView` beside the graph as an exact,
   keyboard-navigable second view with selection synced both ways. Worth it for accessibility;
   the graph alone is mouse-only.

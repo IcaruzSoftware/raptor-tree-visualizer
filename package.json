@@ -65,9 +65,26 @@
           }
         ],
         "priority": "default"
+      },
+      {
+        "viewType": "raptorTree.pickle",
+        "displayName": "RAPTOR Tree (pickle)",
+        "selector": [
+          {
+            "filenamePattern": "*.pkl"
+          },
+          {
+            "filenamePattern": "*.pickle"
+          }
+        ],
+        "priority": "option"
       }
     ],
     "commands": [
+      {
+        "command": "raptorTree.openTree",
+        "title": "RAPTOR: Open tree…"
+      },
       {
         "command": "raptorTree.openExample",
         "title": "RAPTOR: Open example tree"

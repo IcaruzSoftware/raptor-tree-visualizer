@@ -30,11 +30,11 @@ A RAPTOR tree cannot be judged by testing retrieval, only by looking at it. The 
 
 Each implementation persists something different, and two of three do not persist the tree at all. That is why an intermediate format had to come first.
 
-**The official implementation.** parthsarthi03/raptor pickles a Tree object: all_nodes as Dict[int, Node], root_nodes and leaf_nodes as lists, num_layers, and layer_to_nodes as Dict[int, List[Node]]. A Node carries index, text, children as Set[int], and embeddings. RetrievalAugmentation.save() dumps the Tree directly, with no wrapper.
+**The official implementation.** RetrievalAugmentation.save() is a bare pickle.dump(self.tree, file): the Tree object, no wrapper and no explicit protocol, so whatever pickle.DEFAULT_PROTOCOL is — 5 on any current Python. A Tree carries all_nodes, root_nodes, leaf_nodes, num_layers and layer_to_nodes; TreeBuilder assigns Dict[int, Node] to root_nodes and leaf_nodes, though a list occurs too, so a reader must take either. A Node carries index, text, children as Set[int], and embeddings as a dict keyed by model name. No extension is enforced anywhere: the README and the demo notebook save to 'demo/cinderella'.
 
-**LlamaIndex and LangChain.** LlamaIndex's RaptorPack keeps no tree: nodes go flat into a vector store and the hierarchy survives only as level and parent_id metadata. The LangChain cookbook never persists the structure at all.
+**LlamaIndex and LangChain.** LlamaIndex's RaptorPack keeps no tree. RaptorRetriever.persist() hands off to StorageContext.persist, which writes docstore.json, index_store.json, graph_store.json and default__vector_store.json; the default store is the in-memory SimpleVectorStore. The hierarchy survives only as metadata: {'level': level} on each summary node and parent_id on each child, pointing at the summary's id_ — there is no child list. Checked against the llama-index-packs-raptor 0.4.2 source, not the documentation. The LangChain cookbook is Chroma.from_texts without a persist_directory: nothing reaches disk at all.
 
-**The state of the art in August 2026.** viplismism/raptor ships a React dashboard wired to its own implementation. raggy (arXiv 2504.13587) supports RAPTOR as a backend but shows retrieval results, never the tree. No VS Code extension for RAPTOR existed.
+**The state of the art in August 2026.** viplismism/raptor ships a React dashboard wired to its own implementation; it is a rewrite of the official code with the same field names, and its dashboard writes .raptor_cache/tree.pkl, so the official adapter reads it unchanged. raggy (arXiv 2504.13587) supports RAPTOR as a backend but shows retrieval results, never the tree. No VS Code extension for RAPTOR existed.
 
 ## How the code is laid out
 
@@ -68,7 +68,7 @@ Adapters turn foreign formats into the intermediate one. The extension is a thin
 
 **pickle.ts and official.ts.** pickle.ts is an opcode interpreter for protocols 2 to 5 that cannot execute anything. official.ts rebuilds a Tree from what it returned, deriving each node's level by inverting layer_to_nodes, since a pickled Node does not know its own layer.
 
-**extension/index.ts.** Registers a CustomTextEditorProvider for *.raptor-tree.json and one command. The webview gets a strict CSP and receives the document text by message after the page announces itself with {type:'ready'} — posting earlier is dropped.
+**extension/index.ts.** Registers two custom editors and two commands: a CustomTextEditorProvider for *.raptor-tree.json, and a CustomReadonlyEditorProvider for *.pkl/*.pickle whose openCustomDocument reads the bytes and converts them with readOfficialTree, returning a document that carries either the tree as JSON or the refusal message. Both mount the same webview, which gets a strict CSP and receives the file as JSON text by message after the page announces itself with {type:'ready'} — posting earlier is dropped.
 
 ## Decisions that carry the design
 
@@ -144,7 +144,7 @@ The viewer must not change what it shows, and the search must stay responsive on
 
 The extension ships the bundles, not what built them.
 
-**Package contents.** 13 files, 55 KB. The first attempt was 62 files and 120 KB because .vscodeignore did not exclude dist/core, dist/view, dist/adapters, the CLI, or .claude/launch.json.
+**Package contents.** 15 files, 74 KB, of which the extension host bundle is 23 KB — it now carries the pickle reader and the official adapter so a .pkl can be converted in memory. The first attempt was 62 files and 120 KB because .vscodeignore did not exclude dist/core, dist/view, dist/adapters, the CLI, or .claude/launch.json.
 
 ## Constraints and conventions
 
@@ -214,15 +214,15 @@ The viewer, format, validator, adapters and CLI are complete and verified. The e
 
 **Released.** v1.0.0 on GitHub: the format and validator, the official and jsonl adapters, the radial renderer, search with a results column, redaction, and the CLI. 143 tests, CI on Node 20 and 22.
 
-**Built but not released.** The custom editor for *.raptor-tree.json, verified by hand with F5. Not published: publisher IcaruzSoftware is reserved in package.json, but there is no marketplace release and no CHANGELOG entry for it.
+**Built but not released.** The custom editors for *.raptor-tree.json and for the official implementation's *.pkl, the latter offered through Reopen with. Not published: publisher IcaruzSoftware is reserved in package.json, but there is no marketplace release.
 
 ### The next real improvement
 
 The extension currently opens a format almost nobody has yet. ROADMAP.md carries the full plan with acceptance criteria; this is the summary.
 
-**Open the native formats.** RAPTOR users have tree.pkl, not *.raptor-tree.json, so today they must convert with the CLI before the extension does anything — which halves the point of shipping an extension. The pickle reader already exists, so only the editor registration is missing: a second provider for *.pkl with priority 'option', offered through 'Reopen with' rather than claiming every pickle on the machine.
+**The native pickle opens directly (done).** RAPTOR users have tree.pkl, not *.raptor-tree.json, and converting with the CLI first halved the point of shipping an extension. A second provider now reads the bytes and converts them in memory, registered with priority 'option' so it is offered through 'Reopen with' rather than claiming every pickle on the machine. A refused pickle is reported rather than thrown: the editor opens on a page carrying the reader's own message and the way back out, because anyone who points workbench.editorAssociations at this editor sends every pickle here, models included. Priority stays 'option' in the manifest and the association is documented instead, so claiming .pkl is the reader's decision and not ours. The palette command 'RAPTOR: Open tree...' covers what a pattern cannot: the official README saves to an extension-less path ('demo/cinderella'), and passing the view type to vscode.openWith explicitly opens a file with any name at all. Being offered rather than default is deliberate and stays that way — .pkl belongs to every pickle Python ever wrote, and an extension that makes itself the default way to open one is a bad guest; the reader claims it with workbench.editorAssociations if they want to.
 
-**Why that needs a different provider type.** A pickle is binary, and CustomTextEditorProvider cannot be used for it: it is backed by a TextDocument, which decodes the file as text and destroys the content. Binary formats need CustomReadonlyEditorProvider with an openCustomDocument that reads the bytes itself. Both providers can be registered side by side from the same activate.
+**Why that needed a different provider type.** A pickle is binary, and CustomTextEditorProvider cannot be used for it: it is backed by a TextDocument, which decodes the file as text and destroys the content. Binary formats need CustomReadonlyEditorProvider with an openCustomDocument that reads the bytes itself. Both providers are registered side by side from the same activate.
 
 **A LlamaIndex adapter.** Still unwritten and still a guess: the hierarchy has to be rebuilt from metadata.level and metadata.parent_id, and the field names differ by vector store, so it must be checked against a real persist directory before being trusted. A persist directory is also a folder, and a custom editor cannot open a folder — that one needs a command with a folder picker.
 
@@ -230,7 +230,7 @@ The extension currently opens a format almost nobody has yet. ROADMAP.md carries
 
 Two things that are suspected rather than measured.
 
-**50 MB through postMessage.** The extension sends document.getText() to the webview. On the 50 MB real tree that serialisation may stall or fail; it has not been tried. The fix if it does: hand the webview an asWebviewUri for the file and fetch it there, with localResourceRoots pointing at the file's folder.
+**50 MB through postMessage.** The extension sends the whole file to the webview as one string — document.getText() for JSON, JSON.stringify of the converted tree for a pickle. On the 50 MB real tree that serialisation may stall or fail; it has not been tried. The pickle path also holds the bytes and the tree in the extension host at once. The fix if it does: hand the webview an asWebviewUri for the file and fetch it there, with localResourceRoots pointing at the file's folder.
 
 **The fully open tree at 12,485 nodes.** Zoomed out, 1,035 mid-level nodes and 11,346 leaves are solid rings. That is honest and unavoidable on a circle, and zooming in works — but if it proves too empty, the fallback is bundling leaves into a collar with a count, expandable on click. Both use the same layout, so the change would be small.
 
@@ -242,7 +242,7 @@ Environment, commands and the two ways to run the thing.
 
 Everything goes through npm scripts; there is no hidden build step.
 
-**Build and test.** npm install runs prepare, which builds both bundles, so a fresh clone has a working raptor-tree command. npm test runs 143 vitest tests, npm run typecheck is tsc --noEmit, npm run build is tsc plus both esbuild bundles.
+**Build and test.** npm install runs prepare, which builds both bundles, so a fresh clone has a working raptor-tree command. npm test runs 155 vitest tests, npm run typecheck is tsc --noEmit, npm run build is tsc plus both esbuild bundles.
 
 **Running the viewer.** npm run dev builds and serves the repository on port 5173, loading the strawberry example when no ?file= is given. scripts/serve.js takes several roots, so 'node scripts/serve.js . ~/raptor-trees' also serves trees kept outside the repository.
 

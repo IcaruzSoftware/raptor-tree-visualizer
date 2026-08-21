@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased — the VS Code extension
+
+Proposed as `1.1.0`: a new feature, nothing removed and nothing renamed. `package.json` still
+says `1.0.0` — bump it when this is released, since the number is what the marketplace shows.
+
+- Custom editor for `*.raptor-tree.json`: opening one shows the graph instead of raw JSON, and
+  editing the file in a text editor updates the view live.
+- Custom editor for the official implementation's `*.pkl` / `*.pickle`, so a
+  `RetrievalAugmentation.save()` tree opens without being converted first. Offered through
+  **View: Reopen with** rather than claiming every pickle on the machine, read-only, and read
+  by the same opcode interpreter as the CLI — nothing in the file is executed. A pickle that is
+  not a RAPTOR tree is refused with the reader's own message, shown in the editor with the way
+  back out. Point `workbench.editorAssociations` at `raptorTree.pickle` to open every `.pkl`
+  in the graph without the picker.
+- **RAPTOR: Open tree…** and **RAPTOR: Open example tree** in the command palette. The former
+  takes any file, whatever it is called, which is the only way in for a `save()` that wrote no
+  extension at all.
+- The webview runs under `default-src 'none'` with one nonced script: no network access of any
+  kind, so nothing about a tree leaves the machine.
+
 ## 1.0.0 — 2026-08-20
 
 First release of the standalone viewer. The VS Code extension is not part of it yet.

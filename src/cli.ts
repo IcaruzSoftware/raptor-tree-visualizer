@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs";
-import { basename, extname } from "node:path";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, extname, join } from "node:path";
 
 import { FORMAT_VERSION, deriveRoots, formatIssues, nodeLabel, redact, stats, validate, type RaptorFile, type Tree } from "./core/index.js";
 import { ParseError, parseFieldFlags, parseJsonl, type Fields } from "./adapters/jsonl.js";
+import { LlamaIndexError, readLlamaIndexTree } from "./adapters/llamaindex.js";
 import { FormatError, readOfficialTree } from "./adapters/official.js";
 import { PickleError } from "./adapters/pickle.js";
 
@@ -14,9 +15,10 @@ const usage = `raptor-tree <command>
       --strict   treat warnings as failure
 
   import <out.raptor-tree.json> <input>...
-      Convert node dumps into the format, one tree per input file. The reader is
-      chosen by extension: .pkl/.pickle for the official implementation, JSONL
-      otherwise.
+      Convert node dumps into the format, one tree per input. The reader is chosen by
+      extension: .pkl/.pickle for the official implementation, JSONL otherwise. An
+      input that is a directory is read as a LlamaIndex persist directory — the folder
+      RaptorRetriever.persist() wrote, containing docstore.json.
       --field=name=source   remap a JSONL field (id, level, text, children, title)
       Name a tree explicitly with name=path, otherwise the filename is used.
 
@@ -28,7 +30,7 @@ const usage = `raptor-tree <command>
 
 Exit codes: 0 ok, 1 check failed, 2 bad usage.`;
 
-function main(argv: string[]): number {
+async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   const flags = rest.filter((a) => a.startsWith("--"));
   const args = rest.filter((a) => !a.startsWith("--"));
@@ -108,7 +110,7 @@ function describe(tree: Tree): string {
 
 const truncate = (text: string, width: number) => (text.length > width ? `${text.slice(0, width - 1)}…` : text);
 
-function runImport(args: string[], flags: string[]): number {
+async function runImport(args: string[], flags: string[]): Promise<number> {
   const [out, ...inputs] = args;
   if (!out || !inputs.length) {
     console.error(`import needs an output file and at least one input.\n\n${usage}`);
@@ -125,7 +127,7 @@ function runImport(args: string[], flags: string[]): number {
 
   const trees: Tree[] = [];
   const seen = new Set<string>();
-  let pickles = 0;
+  const kinds: Kind[] = [];
   for (const input of inputs) {
     const split = input.indexOf("=");
     const name = split > 0 ? input.slice(0, split) : basename(input).replace(/\.[^.]+$/, "");
@@ -138,18 +140,20 @@ function runImport(args: string[], flags: string[]): number {
     seen.add(name);
 
     try {
-      trees.push(readTree(path, name, fields));
-      if (isPickle(path)) pickles++;
+      trees.push(await readTree(path, name, fields));
+      kinds.push(kindOf(path));
     } catch (cause) {
-      const known = cause instanceof ParseError || cause instanceof PickleError || cause instanceof FormatError;
+      const known =
+        cause instanceof ParseError || cause instanceof PickleError || cause instanceof FormatError || cause instanceof LlamaIndexError;
       console.error(known ? `${path}: ${(cause as Error).message}` : `Cannot read ${path}: ${(cause as Error).message}`);
       return known ? 1 : 2;
     }
   }
 
+  const pickles = kinds.filter((kind) => kind === "official").length;
   const file: RaptorFile = {
     raptorTreeVersion: FORMAT_VERSION,
-    source: pickles === trees.length ? "official" : pickles ? "mixed" : "jsonl",
+    source: new Set(kinds).size === 1 ? kinds[0]! : "mixed",
     created: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
     trees,
   };
@@ -198,13 +202,38 @@ function runRedact(args: string[], flags: string[]): number {
   return 0;
 }
 
-const isPickle = (path: string) => [".pkl", ".pickle"].includes(extname(path).toLowerCase());
+/** Doubles as the `source` field of the written file. */
+type Kind = "official" | "llamaindex" | "jsonl";
 
-/** Reader chosen by extension: one less thing to remember than a per-format subcommand. */
-function readTree(path: string, name: string, fields: Fields): Tree {
-  if (isPickle(path)) return readOfficialTree(readFileSync(path), name);
-  const nodes = parseJsonl(readFileSync(path, "utf8"), fields);
-  return { name, roots: deriveRoots(nodes), nodes };
+/**
+ * Reader chosen by the path: one less thing to remember than a per-format subcommand.
+ * A LlamaIndex index is a whole directory and so has no extension to dispatch on — being
+ * a directory is the rule, since none of the other readers takes one.
+ */
+function kindOf(path: string): Kind {
+  if ([".pkl", ".pickle"].includes(extname(path).toLowerCase())) return "official";
+  return isDirectory(path) ? "llamaindex" : "jsonl";
 }
 
-process.exit(main(process.argv.slice(2)));
+const isDirectory = (path: string) => {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false; // missing: let the reader fail with its own message
+  }
+};
+
+function readTree(path: string, name: string, fields: Fields): Promise<Tree> | Tree {
+  switch (kindOf(path)) {
+    case "official":
+      return readOfficialTree(readFileSync(path), name);
+    case "llamaindex":
+      return readLlamaIndexTree(name, async (file) => readFileSync(join(path, file), "utf8"));
+    case "jsonl": {
+      const nodes = parseJsonl(readFileSync(path, "utf8"), fields);
+      return { name, roots: deriveRoots(nodes), nodes };
+    }
+  }
+}
+
+process.exit(await main(process.argv.slice(2)));

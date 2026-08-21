@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased — the VS Code extension
+## 1.1.0 — 2026-08-21
 
-Proposed as `1.1.0`: a new feature, nothing removed and nothing renamed. `package.json` still
-says `1.0.0` — bump it when this is released, since the number is what the marketplace shows.
+The VS Code extension and the LlamaIndex adapter, in one release — what a reader installs is
+all of it. Not marked as a preview: the extension does what it claims, with tests and
+measurements behind it. The honest caveats are that the webview is dark-only inside VS Code
+and that a LlamaIndex index has been verified only against the default `SimpleVectorStore`
+layout.
 
 - Custom editor for `*.raptor-tree.json`: opening one shows the graph instead of raw JSON, and
   editing the file in a text editor updates the view live.
@@ -19,6 +22,23 @@ says `1.0.0` — bump it when this is released, since the number is what the mar
   extension at all.
 - The webview runs under `default-src 'none'` with one nonced script: no network access of any
   kind, so nothing about a tree leaves the machine.
+- `llamaindex` adapter: the directory `RaptorRetriever.persist()` wrote opens as a tree, in the
+  CLI (`import` reads a directory argument as one) and through **RAPTOR: Open LlamaIndex index…**
+  in the palette, which picks a folder and converts it in memory — a custom editor is backed by
+  a document and cannot open a folder at all. Only `docstore.json` is read.
+  - The pack keeps no tree and no child list, so every edge is inverted out of `parent_id`, and
+    the roots are the nodes without one. This is the one place where deriving roots by parent is
+    right rather than wrong.
+  - The `level` on a summary is the level it summarised *from*, not its own, so a summary of
+    leaves carries `level: 0` and ours is theirs plus one; a leaf carries no `level` at all.
+    Verified against a persist directory the pack actually wrote, which is committed as a
+    fixture — the documentation says none of this.
+  - A directory that is a persist directory but carries no RAPTOR metadata — what a plain
+    LlamaIndex index writes, the same five files — is refused by name rather than drawn as a
+    heap of parentless nodes.
+- The marketplace description claims LlamaIndex again, and the `llamaindex` keyword is back. It
+  still does not claim LangChain: the cookbook persists no tree at all, so there is nothing to
+  open.
 
 ## 1.0.0 — 2026-08-20
 

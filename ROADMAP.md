@@ -29,32 +29,44 @@ wants a double-click claims it with `workbench.editorAssociations`, documented i
 Verified by hand in the Extension Development Host: a 43-node pickle draws through **View:
 Reopen with**.
 
-## 1. A LlamaIndex adapter
+## Done: a LlamaIndex adapter
 
 `RaptorPack` stores no tree: nodes go flat into a vector store and the hierarchy survives
-only as metadata. Read out of the `llama-index-packs-raptor` 0.4.2 source rather than the
-documentation:
+only as metadata. Checked against the `llama-index-packs-raptor` 0.4.2 source *and* against
+a persist directory that pack actually wrote, which is committed as
+`test/fixtures/llamaindex-persist/` and rebuilt by `test/fixtures/make_llamaindex.py`:
 
+- Only `docstore.json` is read, under the key `docstore/data`, one entry per node with the
+  node itself under `__data__`. The vector stores are embeddings, which this format never
+  carries.
 - Summary nodes are created with `metadata={"level": level}`, and each child gets
-  `node.metadata["parent_id"] = summary_doc.id_`. There is **no child list** — every edge has
-  to be inverted out of `parent_id`, and only summaries carry `level`.
-- `RaptorRetriever.persist(persist_dir)` delegates to `StorageContext.persist`, which writes
-  `docstore.json`, `index_store.json`, `graph_store.json` and `default__vector_store.json`
-  (default store: the in-memory `SimpleVectorStore`). `docstore.json` is keyed
-  `docstore/data`, `docstore/metadata`, `docstore/ref_doc_info`.
-- **Still to check against a real persist directory before it is trusted.** Reading the
-  package source settles the field names the pack sets; it does not settle what a different
-  vector store (Chroma and friends) leaves in `docstore.json`, and that is where the adapter
-  would break.
-- A persist directory is a *folder*, and a custom editor cannot open a folder. This needs a
-  command — `RAPTOR: Open LlamaIndex index…` — with a folder picker, converting to a tree in
-  memory and opening it in a webview.
+  `node.metadata["parent_id"] = summary_doc.id_`. There is **no child list** — every edge is
+  inverted out of `parent_id`.
+- The `level` on a summary is the level of the nodes it was built **from**, not its own, so a
+  summary of leaves carries `level: 0`; a leaf carries no `level` key at all. Our level is
+  therefore theirs plus one, and "no level" is level 0. The documentation says none of this,
+  and getting it wrong buries the leaves one ring too far out with the summaries on top of
+  them.
+- Roots are the nodes without a `parent_id`, which here is right rather than wrong: a missing
+  parent is the top of the tree by construction. A `parent_id` naming a node that does not
+  exist leaves its child parentless *and* not a root, so the validator reports it as an
+  orphan instead of it becoming a second root — see the pitfalls section of `CONTEXT.md` for
+  the tree where that distinction destroyed the finding.
+- The CLI dispatches on the path: an `import` input that is a *directory* is read as a
+  persist directory, since none of the other readers takes one.
+- A persist directory is a folder and a custom editor is always backed by a document, so the
+  extension route is the command **RAPTOR: Open LlamaIndex index…** — a folder picker, an
+  in-memory conversion, and `window.createWebviewPanel` rather than `vscode.openWith`. A
+  failure is a message and no panel: nothing has been opened at that point, so unlike the
+  pickle editor there is no tab to dead-end in.
 
-Roots here are the nodes without a `parent_id`, which is the one case where
-`deriveRoots`-by-parent is correct rather than wrong; see the pitfalls section of
-`CONTEXT.md` for why that distinction matters.
+**The honest caveat.** Only the default `SimpleVectorStore` layout is verified — that is what
+`StorageContext.from_defaults()` gives you and what the pack's own example uses. A different
+vector store (Chroma and friends) may put the nodes somewhere other than `docstore.json`, or
+put different fields in it, and that is where this would break. It fails with a message
+naming what it looked for rather than drawing something wrong.
 
-## 2. Publish
+## 1. Publish
 
 - **Marketplace:** publisher `IcaruzSoftware` is already reserved in `package.json`. Needs a
   Microsoft account and an Azure DevOps organisation, then `vsce login` and `vsce publish`.
@@ -62,8 +74,15 @@ Roots here are the nodes without a `parent_id`, which is the one case where
   authentication rather than a PAT if this happens later.
 - **Open VSX** (`open-vsx.org`) as well, so users of VSCodium, Gitpod and Theia can install
   it. Needs only an Eclipse Foundation account.
-- The `CHANGELOG.md` entry for the extension exists as an unreleased `1.1.0` section. Decide
-  the version before publishing and set `package.json` to match.
+- `package.json` is at `1.1.0` and is deliberately not marked `"preview"`; `npm run publish` carries the same
+  `--baseContentUrl`/`--baseImagesUrl` rewriting as `npm run package` — the marketplace renders
+  `README.md` but resolves neither relative images nor relative links.
+- Published as a normal release, not a preview and not `--pre-release`. The tests, the
+  losslessness check and the frame times are the argument; a Preview badge on work this
+  verified is false modesty, and the pre-release channel is invisible until a reader opts into
+  it. What is genuinely unfinished — dark-only theming, no keyboard navigation, no vector
+  store other than the LlamaIndex default — belongs in this file and in the README, not in a
+  badge that says nothing specific.
 
 ## Smaller open items
 

@@ -27,20 +27,36 @@ interface PickleDocument {
   error?: string;
 }
 
-/** Enough of a `WebviewPanel` for `resolveCustomEditor` to write its html into. */
+/**
+ * Enough of a `WebviewPanel` for `resolveCustomEditor` to write its html into, and to play
+ * the webview's half of the handshake: `mount` only posts the tree once the page has said
+ * it is listening, so `ready()` is how a test gets at what would have been sent.
+ */
 function panelStub() {
+  const posted: { type?: string; name?: string; text?: string }[] = [];
+  let listener: ((message: unknown) => void) | undefined;
   return {
+    posted,
+    ready: () => listener?.({ type: "ready" }),
     webview: {
       html: "",
-      options: {},
+      options: {} as Record<string, unknown>,
       asWebviewUri: (uri: unknown) => uri,
       cspSource: "vscode-webview:",
-      postMessage: () => Promise.resolve(true),
-      onDidReceiveMessage: () => ({ dispose: () => {} }),
+      postMessage: (message: { type?: string }) => {
+        posted.push(message);
+        return Promise.resolve(true);
+      },
+      onDidReceiveMessage: (handler: (message: unknown) => void) => {
+        listener = handler;
+        return { dispose: () => {} };
+      },
     },
     onDidDispose: () => ({ dispose: () => {} }),
   };
 }
+
+type Panel = ReturnType<typeof panelStub>;
 
 interface Registered {
   editors: string[];
@@ -53,6 +69,10 @@ interface Registered {
   /** What the next `showOpenDialog` returns; `undefined` stands for a cancelled picker. */
   pick?: { fsPath: string }[];
   dialogs: number;
+  /** The options the last picker was opened with — file picker or folder picker. */
+  dialogOptions?: Record<string, unknown>;
+  /** Panels created outside a custom editor: the LlamaIndex command's own webview. */
+  panels: { viewType: string; title: string; panel: Panel }[];
 }
 
 function activateWithStub(): Registered {
@@ -65,6 +85,7 @@ function activateWithStub(): Registered {
     errors: [],
     disposed: 0,
     dialogs: 0,
+    panels: [],
   };
   const disposable = { dispose: () => void seen.disposed++ };
 
@@ -79,9 +100,15 @@ function activateWithStub(): Registered {
         seen.errors.push(message);
         return Promise.resolve(undefined);
       },
-      showOpenDialog() {
+      showOpenDialog(options: Record<string, unknown>) {
         seen.dialogs++;
+        seen.dialogOptions = options;
         return Promise.resolve(seen.pick);
+      },
+      createWebviewPanel(viewType: string, title: string, _column: unknown, _options: unknown) {
+        const panel = panelStub();
+        seen.panels.push({ viewType, title, panel });
+        return panel;
       },
     },
     commands: {
@@ -100,7 +127,16 @@ function activateWithStub(): Registered {
       // The real thing reads the bytes; reading them off disk is the same contract.
       fs: { readFile: (uri: { fsPath: string }) => Promise.resolve(new Uint8Array(readFileSync(uri.fsPath))) },
     },
-    Uri: { joinPath: (...parts: unknown[]) => ({ parts }) },
+    // Real enough that a reader built from `joinPath` finds files on disk, which is what
+    // the LlamaIndex command does to every file in a persist directory.
+    Uri: {
+      joinPath: (base: { fsPath?: string }, ...parts: string[]) => ({
+        ...base,
+        fsPath: base.fsPath ? join(base.fsPath, ...parts) : join(...parts),
+        parts,
+      }),
+    },
+    ViewColumn: { Active: -1 },
   };
 
   const require_ = createRequire(import.meta.url);
@@ -189,6 +225,63 @@ describe("the extension bundle", () => {
     it("opens nothing when the picker is cancelled", async () => {
       await run(undefined);
       expect(seen.executed).toEqual([]);
+    });
+  });
+
+  describe("the LlamaIndex command", () => {
+    const fixture = (dir: string) => [{ fsPath: join(root, "test/fixtures", dir) }];
+    const run = async (pick?: { fsPath: string }[]) => {
+      seen.pick = pick;
+      seen.panels.length = 0;
+      seen.errors.length = 0;
+      await seen.handlers.get("raptorTree.openLlamaIndex")?.();
+    };
+
+    it("picks a folder, because a persist directory is one", async () => {
+      // A custom editor is backed by a document and cannot open a folder at all, which is
+      // why this is a command with its own panel rather than another editor.
+      await run(fixture("llamaindex-persist"));
+      expect(seen.dialogOptions).toMatchObject({ canSelectFolders: true, canSelectFiles: false });
+      expect(seen.executed.some((call) => call[0] === "vscode.openWith")).toBe(false);
+    });
+
+    it("converts the picked directory and sends it to a webview of its own", async () => {
+      await run(fixture("llamaindex-persist"));
+      expect(seen.panels).toHaveLength(1);
+      const { panel, title } = seen.panels[0]!;
+      expect(title).toBe("llamaindex-persist");
+      expect(panel.webview.html).toContain('<canvas id="canvas">');
+      expect(panel.webview.options).toMatchObject({ enableScripts: true });
+
+      // Nothing is posted until the page announces itself.
+      expect(panel.posted).toEqual([]);
+      panel.ready();
+      expect(panel.posted).toHaveLength(1);
+
+      const file = JSON.parse(panel.posted[0]!.text as string);
+      expect(file.source).toBe("llamaindex");
+      expect(file.trees[0].nodes).toHaveLength(32);
+      const result = validate(file);
+      expect(result.issues).toEqual([]);
+      expect(result.file?.trees[0]?.roots).toHaveLength(1);
+    });
+
+    it("reports a directory without RAPTOR metadata and opens nothing", async () => {
+      await run(fixture("llamaindex-plain"));
+      expect(seen.panels).toEqual([]);
+      expect(seen.errors[0]).toMatch(/llamaindex-plain: docstore\.json holds 6 node\(s\)/);
+    });
+
+    it("reports a directory that is not a persist directory at all", async () => {
+      await run([{ fsPath: join(root, "test") }]);
+      expect(seen.panels).toEqual([]);
+      expect(seen.errors[0]).toMatch(/no readable docstore\.json/);
+    });
+
+    it("opens nothing when the picker is cancelled", async () => {
+      await run(undefined);
+      expect(seen.panels).toEqual([]);
+      expect(seen.errors).toEqual([]);
     });
   });
 

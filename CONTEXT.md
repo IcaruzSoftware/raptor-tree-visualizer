@@ -12,7 +12,7 @@ the introduction for a reader who wants to use the tool; this is for someone who
 
 ## RAPTOR Tree Visualizer — project handoff
 
-A format-agnostic viewer for RAPTOR retrieval trees: an intermediate format with a validator that reports flaws rather than refusing to render, adapters that read the official pickle without executing it and JSONL node dumps, a radial Canvas renderer that holds 60 fps on 12,485 nodes, and a VS Code extension around the same renderer. It exists because no RAPTOR file format and no format-agnostic viewer existed, and because a tree can only be judged by looking at it — the corpus that prompted it had 92 summaries in which the model reviewed its own output instead of summarising. This document is itself a tree in the project's format, so it doubles as a working example. Read the decisions and the pitfalls before changing anything: several obvious implementations are wrong on real data in ways that quietly destroy the findings the tool exists to surface. ROADMAP.md lists what has not been done yet, in the order that widens who can use the tool.
+A format-agnostic viewer for RAPTOR retrieval trees: an intermediate format with a validator that reports flaws rather than refusing to render, adapters that read the official pickle without executing it, a LlamaIndex persist directory and JSONL node dumps, a radial Canvas renderer that holds 60 fps on 12,485 nodes, and a VS Code extension around the same renderer. It exists because no RAPTOR file format and no format-agnostic viewer existed, and because a tree can only be judged by looking at it — the corpus that prompted it had 92 summaries in which the model reviewed its own output instead of summarising. This document is itself a tree in the project's format, so it doubles as a working example. Read the decisions and the pitfalls before changing anything: several obvious implementations are wrong on real data in ways that quietly destroy the findings the tool exists to surface. ROADMAP.md lists what has not been done yet, in the order that widens who can use the tool.
 
 ## Purpose and the gap it fills
 
@@ -32,7 +32,7 @@ Each implementation persists something different, and two of three do not persis
 
 **The official implementation.** RetrievalAugmentation.save() is a bare pickle.dump(self.tree, file): the Tree object, no wrapper and no explicit protocol, so whatever pickle.DEFAULT_PROTOCOL is — 5 on any current Python. A Tree carries all_nodes, root_nodes, leaf_nodes, num_layers and layer_to_nodes; TreeBuilder assigns Dict[int, Node] to root_nodes and leaf_nodes, though a list occurs too, so a reader must take either. A Node carries index, text, children as Set[int], and embeddings as a dict keyed by model name. No extension is enforced anywhere: the README and the demo notebook save to 'demo/cinderella'.
 
-**LlamaIndex and LangChain.** LlamaIndex's RaptorPack keeps no tree. RaptorRetriever.persist() hands off to StorageContext.persist, which writes docstore.json, index_store.json, graph_store.json and default__vector_store.json; the default store is the in-memory SimpleVectorStore. The hierarchy survives only as metadata: {'level': level} on each summary node and parent_id on each child, pointing at the summary's id_ — there is no child list. Checked against the llama-index-packs-raptor 0.4.2 source, not the documentation. The LangChain cookbook is Chroma.from_texts without a persist_directory: nothing reaches disk at all.
+**LlamaIndex and LangChain.** LlamaIndex's RaptorPack keeps no tree. RaptorRetriever.persist() hands off to StorageContext.persist, which writes docstore.json, index_store.json, graph_store.json and default__vector_store.json; the default store is the in-memory SimpleVectorStore. The nodes are under docstore/data in docstore.json, each under its own __data__ key, and the hierarchy survives only as metadata: {'level': level} on each summary and parent_id on each child, pointing at the summary's id_ — there is no child list. Checked against the llama-index-packs-raptor 0.4.2 source and against a directory that pack actually wrote, not the documentation, which describes none of it. The LangChain cookbook is Chroma.from_texts without a persist_directory: nothing reaches disk at all.
 
 **The state of the art in August 2026.** viplismism/raptor ships a React dashboard wired to its own implementation; it is a rewrite of the official code with the same field names, and its dashboard writes .raptor_cache/tree.pkl, so the official adapter reads it unchanged. raggy (arXiv 2504.13587) supports RAPTOR as a backend but shows retrieval results, never the tree. No VS Code extension for RAPTOR existed.
 
@@ -66,9 +66,11 @@ Adapters turn foreign formats into the intermediate one. The extension is a thin
 
 **jsonl.ts.** Reads one JSON node per line with configurable field names, so the same adapter serves any pipeline that dumps nodes per line. Unmapped fields become meta; empty values are dropped because on tens of thousands of nodes they are measurable bytes.
 
+**llamaindex.ts.** Reads docstore.json out of a RaptorRetriever.persist() directory. The reader is a callback so the caller brings its own filesystem — the CLI reads paths, the extension reads Uris — and neither path flavour belongs in the adapter. Two corrections the pack's own field names invite: its level on a summary is the level it summarised from, so ours is theirs plus one and a leaf with no level key is level 0; and every edge has to be inverted out of parent_id because no child list exists. A directory carrying neither key is refused by name, since a plain LlamaIndex index writes the same five files.
+
 **pickle.ts and official.ts.** pickle.ts is an opcode interpreter for protocols 2 to 5 that cannot execute anything. official.ts rebuilds a Tree from what it returned, deriving each node's level by inverting layer_to_nodes, since a pickled Node does not know its own layer.
 
-**extension/index.ts.** Registers two custom editors and two commands: a CustomTextEditorProvider for *.raptor-tree.json, and a CustomReadonlyEditorProvider for *.pkl/*.pickle whose openCustomDocument reads the bytes and converts them with readOfficialTree, returning a document that carries either the tree as JSON or the refusal message. Both mount the same webview, which gets a strict CSP and receives the file as JSON text by message after the page announces itself with {type:'ready'} — posting earlier is dropped.
+**extension/index.ts.** Registers two custom editors and three commands: a CustomTextEditorProvider for *.raptor-tree.json, and a CustomReadonlyEditorProvider for *.pkl/*.pickle whose openCustomDocument reads the bytes and converts them with readOfficialTree, returning a document that carries either the tree as JSON or the refusal message. The LlamaIndex command has no document to be backed by — a persist directory is a folder — so it creates its own panel with window.createWebviewPanel. All three mount the same webview through mount(), which gets a strict CSP and receives the file as JSON text by message after the page announces itself with {type:'ready'} — posting earlier is dropped.
 
 ## Decisions that carry the design
 
@@ -144,7 +146,7 @@ The viewer must not change what it shows, and the search must stay responsive on
 
 The extension ships the bundles, not what built them.
 
-**Package contents.** 15 files, 74 KB, of which the extension host bundle is 23 KB — it now carries the pickle reader and the official adapter so a .pkl can be converted in memory. The first attempt was 62 files and 120 KB because .vscodeignore did not exclude dist/core, dist/view, dist/adapters, the CLI, or .claude/launch.json.
+**Package contents.** 15 files, 78 KB, of which the extension host bundle is 29 KB — it carries the pickle reader, the official adapter and the LlamaIndex adapter, so both foreign formats are converted in memory. The persist-directory fixtures are test data and .vscodeignore keeps test/** out of the vsix; the npm tarball has always carried test/ and still does. The first attempt was 62 files and 120 KB because .vscodeignore did not exclude dist/core, dist/view, dist/adapters, the CLI, or .claude/launch.json.
 
 ## Constraints and conventions
 
@@ -176,11 +178,13 @@ Each of these was a real defect that measurement or a screenshot exposed. They a
 
 ### Wrong by a plausible-looking rule
 
-Three cases where the obvious implementation was subtly wrong on real data.
+Four cases where the obvious implementation was subtly wrong on real data.
 
 **Roots are not 'nodes without a parent'.** On the real classic tree that rule returns 19: the 2 actual roots plus 17 orphaned leaves. Declaring those as roots silences the orphan warning and drops 17 lone leaves into the centre of the layout — the most interesting finding, quietly destroyed. Where levels are reliable, roots are the nodes at the highest level.
 
 **Labels were looking for the wrong key.** nodeLabel read meta.title while the source data used 'titel', so every label fell back to the first line of the node's text. The fix was to make title a mappable field in the adapter, normalised into meta.title whatever it is called at the source.
+
+**A LlamaIndex level is not the node's own level.** The pack writes TextNode(metadata={'level': level}) where level is the level of the nodes it summarised, so a summary of leaves says level 0 — the same number its children would have. Taking it at face value puts every summary in the ring with its own children and leaves the leaves, which carry no level key at all, indistinguishable from them. Ours is theirs plus one, and no key means 0. This is also the one place where roots are the nodes without a parent rather than the nodes at the top level, because here a missing parent is the top of the tree by construction.
 
 **Highlighting must not depend on the results cap.** Marking occurrences in the open node originally filtered the capped results list, so a node with fifty hits got only the first few marked. It re-searches its own text instead; both paths share the occurrences() primitive so they cannot disagree.
 
@@ -206,7 +210,7 @@ Two defects that would have shipped.
 
 ## State, and what is worth doing next
 
-Version 1.0.0 covers the standalone viewer. The extension exists and has been opened by hand, but is not released.
+Version 1.0.0 covered the standalone viewer. 1.1.0 adds the extension and the LlamaIndex adapter, packaged as a .vsix but not yet on the marketplace.
 
 ### Where things stand
 
@@ -214,17 +218,17 @@ The viewer, format, validator, adapters and CLI are complete and verified. The e
 
 **Released.** v1.0.0 on GitHub: the format and validator, the official and jsonl adapters, the radial renderer, search with a results column, redaction, and the CLI. 143 tests, CI on Node 20 and 22.
 
-**Built but not released.** The custom editors for *.raptor-tree.json and for the official implementation's *.pkl, the latter offered through Reopen with. Not published: publisher IcaruzSoftware is reserved in package.json, but there is no marketplace release.
+**Packaged as 1.1.0, not yet published.** The custom editors for *.raptor-tree.json and for the official implementation's *.pkl, the latter offered through Reopen with, the LlamaIndex adapter with its folder picker, and the palette command that opens a tree under any filename. package.json is at 1.1.0 and deliberately not marked preview: 172 tests, a character-exact losslessness check over 18,965 real nodes and measured frame times are a better argument than a badge, and what is actually unfinished is written down instead. The description claims LlamaIndex again now that a persist directory opens, and still does not claim LangChain, which persists no tree at all. Publishing itself needs a Microsoft account and an Azure DevOps organisation behind the reserved IcaruzSoftware publisher, which is a manual step; npm run publish carries the README rewriting flags for when it happens.
 
 ### The next real improvement
 
-The extension currently opens a format almost nobody has yet. ROADMAP.md carries the full plan with acceptance criteria; this is the summary.
+The extension now opens the two formats that exist on disk; what is left is publishing it. ROADMAP.md carries the full plan with acceptance criteria; this is the summary.
 
 **The native pickle opens directly (done).** RAPTOR users have tree.pkl, not *.raptor-tree.json, and converting with the CLI first halved the point of shipping an extension. A second provider now reads the bytes and converts them in memory, registered with priority 'option' so it is offered through 'Reopen with' rather than claiming every pickle on the machine. A refused pickle is reported rather than thrown: the editor opens on a page carrying the reader's own message and the way back out, because anyone who points workbench.editorAssociations at this editor sends every pickle here, models included. Priority stays 'option' in the manifest and the association is documented instead, so claiming .pkl is the reader's decision and not ours. The palette command 'RAPTOR: Open tree...' covers what a pattern cannot: the official README saves to an extension-less path ('demo/cinderella'), and passing the view type to vscode.openWith explicitly opens a file with any name at all. Being offered rather than default is deliberate and stays that way — .pkl belongs to every pickle Python ever wrote, and an extension that makes itself the default way to open one is a bad guest; the reader claims it with workbench.editorAssociations if they want to.
 
 **Why that needed a different provider type.** A pickle is binary, and CustomTextEditorProvider cannot be used for it: it is backed by a TextDocument, which decodes the file as text and destroys the content. Binary formats need CustomReadonlyEditorProvider with an openCustomDocument that reads the bytes itself. Both providers are registered side by side from the same activate.
 
-**A LlamaIndex adapter.** Still unwritten and still a guess: the hierarchy has to be rebuilt from metadata.level and metadata.parent_id, and the field names differ by vector store, so it must be checked against a real persist directory before being trusted. A persist directory is also a folder, and a custom editor cannot open a folder — that one needs a command with a folder picker.
+**A LlamaIndex adapter (done).** The hierarchy is rebuilt from metadata.level and metadata.parent_id in docstore.json, checked against a persist directory the pack actually wrote rather than against its documentation — which is how the level off-by-one and the absence of any child list were found. A persist directory is a folder and a custom editor cannot open one, so this is a command, RAPTOR: Open LlamaIndex index..., with a folder picker, an in-memory conversion and a panel of its own from window.createWebviewPanel. Its failure is a message and no panel, unlike the pickle editor's refusal page, because nothing has been opened yet at that point. The caveat that remains: only the default SimpleVectorStore layout is verified, and another vector store may put the nodes somewhere else entirely.
 
 ### Known risks
 
@@ -242,7 +246,7 @@ Environment, commands and the two ways to run the thing.
 
 Everything goes through npm scripts; there is no hidden build step.
 
-**Build and test.** npm install runs prepare, which builds both bundles, so a fresh clone has a working raptor-tree command. npm test runs 155 vitest tests, npm run typecheck is tsc --noEmit, npm run build is tsc plus both esbuild bundles.
+**Build and test.** npm install runs prepare, which builds both bundles, so a fresh clone has a working raptor-tree command. npm test runs 172 vitest tests, npm run typecheck is tsc --noEmit, npm run build is tsc plus both esbuild bundles.
 
 **Running the viewer.** npm run dev builds and serves the repository on port 5173, loading the strawberry example when no ?file= is given. scripts/serve.js takes several roots, so 'node scripts/serve.js . ~/raptor-trees' also serves trees kept outside the repository.
 
@@ -252,6 +256,6 @@ Everything goes through npm scripts; there is no hidden build step.
 
 Measured on the development machine and relevant to what can be assumed.
 
-**What is and is not installed.** Node 22.22.1 with npm 9.2.0, no pnpm and no yarn. Python 3.14 but no pip, which is why the pickle fixtures are built with the standard library only. VS Code 1.133 with the code CLI. vsce via npx.
+**What is and is not installed.** Node 22.22.1 with npm 9.2.0, no pnpm and no yarn. Python 3.14 but no pip, which is why the pickle fixtures are built with the standard library only; uv 0.12 is there, so a throwaway venv is how the LlamaIndex fixtures get built. VS Code 1.133 with the code CLI. vsce via npx.
 
-**Test fixtures.** test/fixtures/*.pkl are built by test/fixtures/make.py, which registers stand-in classes under the module name the real implementation uses so the pickles carry genuine opcodes. Rebuild with 'python3 test/fixtures/make.py test/fixtures'. Never load malicious.pkl with Python.
+**Test fixtures.** test/fixtures/*.pkl are built by test/fixtures/make.py, which registers stand-in classes under the module name the real implementation uses so the pickles carry genuine opcodes. Rebuild with 'python3 test/fixtures/make.py test/fixtures'. Never load malicious.pkl with Python. The two llamaindex-* directories are real persist directories, built by make_llamaindex.py in a venv pinned to llama-index-core 0.12.52 — the pack imports llama_index.core.llama_pack, which 0.13 removed — with a deterministic embedding model and LLM so it needs no network and no API key. Their node ids are fresh UUIDs on every run, so the tests assert structure and never an id.

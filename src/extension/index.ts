@@ -2,8 +2,9 @@ import { basename } from "node:path";
 
 import * as vscode from "vscode";
 
+import { readLlamaIndexTree } from "../adapters/llamaindex.js";
 import { readOfficialTree } from "../adapters/official.js";
-import { FORMAT_VERSION, type RaptorFile } from "../core/index.js";
+import { FORMAT_VERSION, type RaptorFile, type Tree } from "../core/index.js";
 
 /** Matches the `viewType`s declared in package.json under `contributes.customEditors`. */
 const VIEW_TYPE = "raptorTree.viewer";
@@ -21,6 +22,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.registerCustomEditorProvider(PICKLE_VIEW_TYPE, new PickleViewer(context.extensionUri), EDITOR_OPTIONS),
     vscode.commands.registerCommand("raptorTree.openExample", () => openExample(context.extensionUri)),
     vscode.commands.registerCommand("raptorTree.openTree", openTree),
+    vscode.commands.registerCommand("raptorTree.openLlamaIndex", () => openLlamaIndex(context.extensionUri)),
   );
 }
 
@@ -76,14 +78,7 @@ class PickleViewer implements vscode.CustomReadonlyEditorProvider<PickleDocument
       return new PickleDocument(uri, undefined, message);
     }
 
-    const file: RaptorFile = {
-      raptorTreeVersion: FORMAT_VERSION,
-      source: "official",
-      trees: [tree],
-    };
-    // Serialised here rather than sent as an object: the webview protocol carries the file
-    // as JSON text already, so the renderer needs no change and there is one code path in it.
-    return new PickleDocument(uri, JSON.stringify(file));
+    return new PickleDocument(uri, asFile(tree, "official"));
   }
 
   resolveCustomEditor(document: PickleDocument, panel: vscode.WebviewPanel): void {
@@ -182,6 +177,54 @@ async function openTree(): Promise<void> {
   // backed by a TextDocument and would decode the bytes as text.
   const json = uri.fsPath.endsWith(".raptor-tree.json");
   await vscode.commands.executeCommand("vscode.openWith", uri, json ? VIEW_TYPE : PICKLE_VIEW_TYPE);
+}
+
+/**
+ * The LlamaIndex route. A persist directory is a *folder*, and a custom editor is always
+ * backed by a document, so there is nothing here for `vscode.openWith` to open: the honest
+ * answer is a panel of our own with the converted tree held in memory.
+ *
+ * A failure is only a message here, unlike the pickle editor's refusal page. Nothing has
+ * been opened yet at that point, so there is no tab to dead-end in — and the reader picked
+ * a folder deliberately rather than double-clicking a file that happened to be sent here.
+ */
+async function openLlamaIndex(root: vscode.Uri): Promise<void> {
+  const picked = await vscode.window.showOpenDialog({
+    title: "Open LlamaIndex index",
+    openLabel: "Open as tree",
+    canSelectMany: false,
+    canSelectFiles: false,
+    canSelectFolders: true,
+  });
+  const dir = picked?.[0];
+  if (!dir) return;
+
+  const name = basename(dir.fsPath);
+  let tree: Tree;
+  try {
+    tree = await readLlamaIndexTree(name, async (file) =>
+      new TextDecoder().decode(await vscode.workspace.fs.readFile(vscode.Uri.joinPath(dir, file))),
+    );
+  } catch (cause) {
+    void vscode.window.showErrorMessage(`${name}: ${(cause as Error).message}`);
+    return;
+  }
+
+  const panel = vscode.window.createWebviewPanel("raptorTree.llamaIndex", name, vscode.ViewColumn.Active, {
+    enableScripts: true,
+    retainContextWhenHidden: true,
+  });
+  const text = asFile(tree, "llamaindex");
+  mount(panel, root, name, () => text);
+}
+
+/**
+ * Serialised here rather than sent as an object: the webview protocol carries the file as
+ * JSON text already, so the renderer needs no change and there is one code path in it.
+ */
+function asFile(tree: Tree, source: string): string {
+  const file: RaptorFile = { raptorTreeVersion: FORMAT_VERSION, source, trees: [tree] };
+  return JSON.stringify(file);
 }
 
 async function openExample(root: vscode.Uri): Promise<void> {

@@ -1,19 +1,18 @@
 {
   "name": "raptor-tree-visualizer",
   "displayName": "RAPTOR Tree Visualizer",
-  "description": "Visualize RAPTOR retrieval trees \u2014 hierarchical RAG indexes from LlamaIndex, LangChain or the official implementation.",
-  "version": "1.0.0",
+  "description": "View RAPTOR retrieval trees as a radial graph \u2014 the official implementation's tree.pkl, a LlamaIndex persist directory, or this project's own *.raptor-tree.json.",
+  "version": "1.1.0",
   "license": "MIT",
   "publisher": "IcaruzSoftware",
   "keywords": [
     "raptor",
     "rag",
+    "llamaindex",
     "retrieval",
     "tree",
     "visualizer",
     "hierarchical",
-    "llamaindex",
-    "langchain",
     "embeddings",
     "vector"
   ],
@@ -42,7 +41,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "dev": "npm run build && node scripts/serve.js .",
-    "package": "npx --yes @vscode/vsce package --no-dependencies --baseImagesUrl https://raw.githubusercontent.com/IcaruzSoftware/raptor-tree-visualizer/main/"
+    "package": "npx --yes @vscode/vsce package --no-dependencies --baseContentUrl https://github.com/IcaruzSoftware/raptor-tree-visualizer/blob/main/ --baseImagesUrl https://raw.githubusercontent.com/IcaruzSoftware/raptor-tree-visualizer/main/",
+    "publish": "npx --yes @vscode/vsce publish --no-dependencies --baseContentUrl https://github.com/IcaruzSoftware/raptor-tree-visualizer/blob/main/ --baseImagesUrl https://raw.githubusercontent.com/IcaruzSoftware/raptor-tree-visualizer/main/"
   },
   "devDependencies": {
     "@types/node": "^22.20.1",
@@ -84,6 +84,10 @@
       {
         "command": "raptorTree.openTree",
         "title": "RAPTOR: Open tree…"
+      },
+      {
+        "command": "raptorTree.openLlamaIndex",
+        "title": "RAPTOR: Open LlamaIndex index…"
       },
       {
         "command": "raptorTree.openExample",

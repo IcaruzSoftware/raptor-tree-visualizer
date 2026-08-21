@@ -8,10 +8,10 @@ View RAPTOR retrieval trees as a radial graph — in VS Code or as a standalone 
 Format-agnostic: it does not care which implementation built the tree.
 
 > **Status:** the standalone viewer is complete and verified against real data — format,
-> validator, radial renderer, redaction, and adapters for the official implementation and
-> for JSONL dumps. The VS Code extension opens both `*.raptor-tree.json` and the official
-> implementation's `*.pkl`, and runs from a clone with **F5**; it is not on the marketplace
-> yet.
+> validator, radial renderer, redaction, and adapters for the official implementation, for
+> JSONL dumps and for a LlamaIndex persist directory. The VS Code extension opens
+> `*.raptor-tree.json`, the official implementation's `*.pkl` and a LlamaIndex index folder,
+> and runs from a clone with **F5**; it is not on the marketplace yet.
 
 ![The viewer showing a 43-node tree about strawberries, with a leaf selected, its path to the root drawn in white, and the detail panel showing the node's full text](docs/ui-path.png)
 
@@ -36,7 +36,7 @@ at all:
 | Implementation | What ends up on disk |
 |---|---|
 | [`parthsarthi03/raptor`](https://github.com/parthsarthi03/raptor) (original) | A binary `pickle` of a `Tree` object: `all_nodes`, `root_nodes`, `leaf_nodes`, `num_layers`, `layer_to_nodes`; each `Node` has `index`, `text`, `children: Set[int]`, `embeddings`. `save()` is a bare `pickle.dump` with no wrapper and no extension enforced — the demo writes `demo/cinderella` |
-| LlamaIndex `RaptorPack` | **No tree.** All nodes flat in a vector store, plus `docstore.json` / `index_store.json` / `default__vector_store.json`; the hierarchy survives only as `level` on summaries and `parent_id` on children — no child list |
+| LlamaIndex `RaptorPack` | **No tree.** All nodes flat in a vector store, plus `docstore.json` / `index_store.json` / `default__vector_store.json`; the hierarchy survives only as `level` on summaries and `parent_id` on children — no child list, and the `level` on a summary is the level it summarised *from*, not its own |
 | LangChain cookbook | **Nothing.** `Chroma.from_texts` without a `persist_directory`; the structure never reaches disk |
 
 ### And no format-agnostic viewer
@@ -215,6 +215,13 @@ This also covers the save the patterns cannot: a custom editor is matched by fil
 `demo/cinderella`. **RAPTOR: Open tree…** passes the view type explicitly, so it opens a file
 with any name at all.
 
+A LlamaIndex index needs its own way in, because it is a folder and a custom editor is
+always backed by a document: run **RAPTOR: Open LlamaIndex index…** and pick the directory
+`RaptorRetriever.persist()` wrote. It is converted in memory and opened in a panel of its
+own, so nothing is written next to your index. If the folder holds no `docstore.json`, or
+holds one with no RAPTOR metadata in it — a plain LlamaIndex index writes the same five
+files — you get a message naming what was missing instead of an empty graph.
+
 To run it from a clone:
 
 ```bash
@@ -223,8 +230,8 @@ npm install     # builds both bundles via `prepare`
 
 Then press **F5** in VS Code. That opens a second window — the Extension Development Host —
 with the extension loaded; no installing and no packaging. Open any `*.raptor-tree.json`
-there, or run **RAPTOR: Open tree…** or **RAPTOR: Open example tree** from the command
-palette.
+there, or run **RAPTOR: Open tree…**, **RAPTOR: Open LlamaIndex index…** or
+**RAPTOR: Open example tree** from the command palette.
 
 To build an installable `.vsix`:
 
@@ -361,6 +368,20 @@ are dropped:
 node dist/cli.js import trees.raptor-tree.json tree.pkl
 ```
 
+A LlamaIndex index is a whole *directory* rather than a file — whatever
+`RaptorRetriever.persist()` or `RaptorPack.save()` wrote — so that is the rule: an input
+that is a directory is read as one, since no other reader takes a directory.
+
+```bash
+node dist/cli.js import trees.raptor-tree.json ./raptor_index
+```
+
+Only `docstore.json` is read; the vector stores are embeddings, which this format never
+carries. There is no child list in the file at all, so every edge is inverted out of the
+`parent_id` on each node, and the roots are the nodes without one. A persist directory from
+a plain LlamaIndex index looks identical from the outside and is refused by name, saying
+which metadata was missing.
+
 `--strict` makes warnings fail too. Exit codes: 0 ok, 1 check failed, 2 bad usage.
 
 ## Adapters
@@ -369,10 +390,10 @@ node dist/cli.js import trees.raptor-tree.json tree.pkl
 |---|---|---|
 | `official` | `pickle` from [`parthsarthi03/raptor`](https://github.com/parthsarthi03/raptor) | done, protocols 2–5 |
 | `jsonl` | one JSON node per line, configurable field names | done, verified against 18,965 real nodes |
-| `llamaindex` | `SimpleVectorStore` / `docstore.json` | planned |
+| `llamaindex` | a `RaptorRetriever.persist()` directory: `docstore.json` | done, verified against a directory `llama-index-packs-raptor` 0.4.2 wrote |
 
-The reader picks itself by extension — `.pkl`/`.pickle` for the official implementation,
-JSONL otherwise:
+The reader picks itself from the path — `.pkl`/`.pickle` for the official implementation, a
+directory for a LlamaIndex index, JSONL otherwise:
 
 ```bash
 node dist/cli.js import trees.raptor-tree.json my-tree.pkl
@@ -426,7 +447,7 @@ a file's *contents*. A hostile pickle can still describe a tree designed to misl
 The last two are generated from one source, [`scripts/context.py`](scripts/context.py), so
 they cannot drift; a test checks that every heading in the tree still appears in the prose.
 The handoff document being a tree in this project's own format also makes it a working
-example of the format — 90 nodes, four levels, with a summary at every level.
+example of the format — 93 nodes, four levels, with a summary at every level.
 
 ## Contributing
 

@@ -10,7 +10,6 @@ node_modules/**
 *.ts
 tsconfig.json
 .gitignore
-CHANGELOG.md
 *.vsix
 
 # The webview is bundled, so only the bundle ships — not the compiled module graph

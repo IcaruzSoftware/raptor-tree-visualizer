@@ -9,7 +9,16 @@ and that a LlamaIndex index has been verified only against the default `SimpleVe
 layout.
 
 - Custom editor for `*.raptor-tree.json`: opening one shows the graph instead of raw JSON, and
-  editing the file in a text editor updates the view live.
+  rewriting the file on disk redraws it.
+  - No size limit worth the name. The editor is a `CustomReadonlyEditorProvider` that reads the
+    bytes with `workspace.fs.readFile`; the first attempt was a `CustomTextEditorProvider`, and
+    VS Code will not load a `TextDocument` over 50 MB — `getDocument` returns `undefined` and
+    the tab dies on *Assertion Failed: Argument is `undefined` or `null`* before any of this
+    extension's code runs. Real trees pass that mark: a 51.6 MB tree now opens in about a third
+    of a second. The remaining ceiling is V8's maximum string length, roughly 512 MB.
+  - Live reload survives the move: a `FileSystemWatcher` on the file replaces
+    `onDidChangeTextDocument`. It fires on the saved file rather than on every keystroke, and in
+    exchange it now also catches writes from outside VS Code — a regenerated tree, a CLI run.
 - Custom editor for the official implementation's `*.pkl` / `*.pickle`, so a
   `RetrievalAugmentation.save()` tree opens without being converted first. Offered through
   **View: Reopen with** rather than claiming every pickle on the machine, read-only, and read

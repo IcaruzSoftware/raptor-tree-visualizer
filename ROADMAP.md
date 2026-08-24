@@ -84,13 +84,56 @@ naming what it looked for rather than drawing something wrong.
   store other than the LlamaIndex default — belongs in this file and in the README, not in a
   badge that says nothing specific.
 
+## Done: the 50 MB wall, and why the split behind it is not worth building yet
+
+`*.raptor-tree.json` was a `CustomTextEditorProvider`. VS Code will not load a `TextDocument`
+over 50 MB: `getDocument` returns `undefined` and the tab dies on *Assertion Failed: Argument
+is `undefined` or `null`* before any of this extension's code runs. It is now a
+`CustomReadonlyEditorProvider` reading the bytes with `workspace.fs.readFile`, the shape the
+pickle editor already had — both share one `TreeDocument`. The 51.6 MB tree opens.
+
+Live reload was not dropped in the process. A readonly editor has no `TextDocument`, so
+`onDidChangeTextDocument` is gone and a `FileSystemWatcher` on the one file takes its place,
+disposed with the panel. The behaviour changes honestly: it redraws on the *saved* file rather
+than on every keystroke, and in exchange it now catches writes from outside VS Code too.
+
+**The IPC wall was measured and is not there.** On the development machine, sending the
+whole file to the webview as one `postMessage` string costs, for the largest real tree
+(51.6 MB): 62 ms to read and decode the bytes, 187 ms for the extension-host side of the RPC
+serialisation, 54 ms to deserialise in the renderer, 38 ms for the structured clone into the
+iframe, and 72 ms for the webview's own `JSON.parse` — under 0.42 s end to end, of which
+about 190 ms blocks the extension host. Through the provider itself, a 40 MB / 27,999-node
+tree is drawing 0.36 s after the handshake. `neutral.pkl`, 29 MB of pickle converted to 29 MB
+of JSON in memory and never before tried through this path, adds 110 ms of unpickling and
+121 ms of `JSON.stringify` on top and is otherwise the same. So `asWebviewUri` plus `fetch`
+in the webview — which would also need `localResourceRoots` extended to the file's own
+directory and `connect-src` added to a CSP that is `default-src 'none'` today — buys a few
+hundred milliseconds once per open, and was **not** built. YAGNI.
+
+**Splitting structure from text is deliberately deferred.** Measured on the 40.5 MB capped
+tree: `id` + `level` + `children` + `title` is 3.03 MB (7%), the rest of `meta` 7.0 MB (17%),
+and text 30.4 MB (75%). Sending structure only would cut 93% of the payload, and it still is
+not the next thing to do:
+
+- **Search would break on exactly the trees that need it.** Search runs entirely in the
+  webview over `node.text` with a cached lower-cased haystack (`src/core/search.ts`, driven
+  from `src/view/app.ts`). Structure-only means search has to move into the extension host,
+  which is a far larger change than the split itself and the real cost of this item.
+- **Labels are not free either.** `nodeLabel` falls back to `node.text` when `meta.title` is
+  absent. Trees from the official pickle and from LlamaIndex carry no titles at all, so a
+  structure-only payload would have to ship a label excerpt per node or those trees would
+  render unlabelled — which the size arithmetic above quietly assumes away.
+- **Format variant A is chosen if it ever happens.** The file stays one file, and offset-based
+  lazy text lives in the extension. A `tree-text.jsonl` sidecar is rejected: the format is
+  published and foreign trees arrive in one piece, so a two-file format would break every
+  reader that already exists to save bytes in one host.
+- **The trigger for revisiting it.** With `JSON.parse` the ceiling is V8's maximum string
+  length, roughly 512 MB, so the report's 200 MB target is already met and its one million
+  nodes / 2.2 GB target is not and cannot be — that needs an incremental parser, at which
+  point the split comes with it.
+
 ## Smaller open items
 
-- **The 50 MB question.** The extension sends `document.getText()` to the webview. On a 50 MB
-  tree that serialisation may stall; it has not been tried. If it does, hand the webview an
-  `asWebviewUri` for the file and `fetch` it there, with `localResourceRoots` pointing at the
-  file's folder. The pickle editor makes this more pressing, since it holds the bytes and the
-  converted tree in the extension host and then sends the tree as one JSON string.
 - **A sidebar tree view.** The original plan had a `TreeView` beside the graph as an exact,
   keyboard-navigable second view with selection synced both ways. Worth it for accessibility;
   the graph alone is mouse-only.

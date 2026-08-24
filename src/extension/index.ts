@@ -1,4 +1,4 @@
-import { basename } from "node:path";
+import { basename, dirname } from "node:path";
 
 import * as vscode from "vscode";
 
@@ -29,20 +29,36 @@ export function activate(context: vscode.ExtensionContext): void {
 /**
  * A read-only custom editor for `*.raptor-tree.json`.
  *
- * `CustomTextEditorProvider` rather than the binary variant: the file is text, so VS Code
- * handles reading, encoding and dirty state, and edits made in a plain text editor show up
- * here immediately.
+ * `CustomReadonlyEditorProvider`, not the text variant, even though the file is text.
+ * A `CustomTextEditorProvider` is backed by a `TextDocument`, and VS Code refuses to load
+ * one over 50 MB: `getDocument` returns `undefined` and the editor dies on an assertion
+ * before any of our code runs. Real trees pass that mark — the tree this project was built
+ * against is 51.6 MB — so the bytes are read here instead, exactly as the pickle editor
+ * already reads its own.
  */
-class Viewer implements vscode.CustomTextEditorProvider {
+class Viewer implements vscode.CustomReadonlyEditorProvider<TreeDocument> {
   constructor(private readonly root: vscode.Uri) {}
 
-  resolveCustomTextEditor(document: vscode.TextDocument, panel: vscode.WebviewPanel): void {
-    const send = mount(panel, this.root, basename(document.uri.fsPath), () => document.getText());
+  openCustomDocument(uri: vscode.Uri): TreeDocument {
+    // Nothing is read here. The file is read per send instead, so the extension host never
+    // holds a second copy of a 50 MB tree between reloads.
+    return new TreeDocument(uri);
+  }
 
-    const changed = vscode.workspace.onDidChangeTextDocument((event) => {
-      if (event.document.uri.toString() === document.uri.toString()) send();
-    });
-    panel.onDidDispose(() => changed.dispose());
+  resolveCustomEditor(document: TreeDocument, panel: vscode.WebviewPanel): void {
+    const path = document.uri.fsPath;
+    const send = mount(panel, this.root, basename(path), async () =>
+      new TextDecoder().decode(await vscode.workspace.fs.readFile(document.uri)),
+    );
+
+    // Live reload survives the move off `TextDocument`, which is what `onDidChangeTextDocument`
+    // used to give us. It now fires on the saved file rather than on every keystroke, and in
+    // exchange it also catches writes from outside VS Code — a regenerated tree, a CLI run.
+    const watcher = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(vscode.Uri.file(dirname(path)), basename(path)),
+    );
+    watcher.onDidChange(() => send());
+    panel.onDidDispose(() => watcher.dispose());
   }
 }
 
@@ -59,10 +75,10 @@ class Viewer implements vscode.CustomTextEditorProvider {
  * A reader who works with trees all day can claim `*.pkl` outright through
  * `workbench.editorAssociations`, which is their decision to make and not ours.
  */
-class PickleViewer implements vscode.CustomReadonlyEditorProvider<PickleDocument> {
+class PickleViewer implements vscode.CustomReadonlyEditorProvider<TreeDocument> {
   constructor(private readonly root: vscode.Uri) {}
 
-  async openCustomDocument(uri: vscode.Uri): Promise<PickleDocument> {
+  async openCustomDocument(uri: vscode.Uri): Promise<TreeDocument> {
     const name = basename(uri.fsPath);
     const bytes = await vscode.workspace.fs.readFile(uri);
 
@@ -75,13 +91,13 @@ class PickleViewer implements vscode.CustomReadonlyEditorProvider<PickleDocument
       // showing VS Code's generic failure with no hint of what to do about it.
       const message = `${name}: ${(cause as Error).message}`;
       void vscode.window.showErrorMessage(message);
-      return new PickleDocument(uri, undefined, message);
+      return new TreeDocument(uri, undefined, message);
     }
 
-    return new PickleDocument(uri, asFile(tree, "official"));
+    return new TreeDocument(uri, asFile(tree, "official"));
   }
 
-  resolveCustomEditor(document: PickleDocument, panel: vscode.WebviewPanel): void {
+  resolveCustomEditor(document: TreeDocument, panel: vscode.WebviewPanel): void {
     if (document.error !== undefined) {
       // No script and no viewer bundle: there is nothing to draw and nothing to interact with.
       panel.webview.html = refusal(document.error);
@@ -91,10 +107,15 @@ class PickleViewer implements vscode.CustomReadonlyEditorProvider<PickleDocument
   }
 }
 
-class PickleDocument implements vscode.CustomDocument {
+/**
+ * Shared by both editors. `text` is the converted tree for a format that has no file to
+ * re-read — a pickle — and stays undefined for `*.raptor-tree.json`, which is read from
+ * disk on every send. `error` carries a reader's refusal instead of a tree.
+ */
+class TreeDocument implements vscode.CustomDocument {
   constructor(
     readonly uri: vscode.Uri,
-    readonly text: string | undefined,
+    readonly text?: string,
     readonly error?: string,
   ) {}
 
@@ -139,16 +160,29 @@ function refusal(message: string): string {
  * Points a panel at the bundled viewer and wires the handshake. Returns a function that
  * re-sends the file, for the one document type that can change under us.
  */
-function mount(panel: vscode.WebviewPanel, root: vscode.Uri, name: string, text: () => string): () => void {
+function mount(
+  panel: vscode.WebviewPanel,
+  root: vscode.Uri,
+  name: string,
+  text: () => string | Promise<string>,
+): () => Promise<void> {
   const media = vscode.Uri.joinPath(root, "media");
   panel.webview.options = { enableScripts: true, localResourceRoots: [media] };
   panel.webview.html = page(panel.webview, media);
 
-  const send = () => void panel.webview.postMessage({ type: "tree", name, text: text() });
+  const send = async () => {
+    try {
+      await panel.webview.postMessage({ type: "tree", name, text: await text() });
+    } catch (cause) {
+      // A file that vanished or turned unreadable between opening and reloading. The panel
+      // keeps whatever it last drew, so the message is the only place this can be said.
+      void vscode.window.showErrorMessage(`${name}: ${(cause as Error).message}`);
+    }
+  };
 
   // The webview asks once it has a listener; posting earlier would be dropped.
   const ready = panel.webview.onDidReceiveMessage((message: { type?: string }) => {
-    if (message?.type === "ready") send();
+    if (message?.type === "ready") void send();
   });
   panel.onDidDispose(() => ready.dispose());
   return send;
@@ -173,8 +207,8 @@ async function openTree(): Promise<void> {
   const uri = picked?.[0];
   if (!uri) return;
 
-  // A pickle is the assumption for anything that is not our own format: the JSON editor is
-  // backed by a TextDocument and would decode the bytes as text.
+  // A pickle is the assumption for anything that is not our own format, which is what the
+  // official implementation writes and what an extension-less save is far likelier to be.
   const json = uri.fsPath.endsWith(".raptor-tree.json");
   await vscode.commands.executeCommand("vscode.openWith", uri, json ? VIEW_TYPE : PICKLE_VIEW_TYPE);
 }

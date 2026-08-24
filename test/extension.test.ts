@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -16,13 +17,16 @@ import { validate } from "../src/core/index.js";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 
-/** The subset of `CustomReadonlyEditorProvider` the pickle tests drive. */
+/** The subset of `CustomReadonlyEditorProvider` the editor tests drive. */
 interface ReadonlyProvider {
-  openCustomDocument(uri: { fsPath: string }): Promise<PickleDocument>;
-  resolveCustomEditor(document: PickleDocument, panel: { webview: { html: string } }): void;
+  openCustomDocument(uri: { fsPath: string }): TreeDocument | Promise<TreeDocument>;
+  resolveCustomEditor(document: TreeDocument, panel: Panel): void;
+  /** Present only on a `CustomTextEditorProvider`, which is the regression to prevent. */
+  resolveCustomTextEditor?: unknown;
 }
 
-interface PickleDocument {
+interface TreeDocument {
+  uri?: { fsPath: string };
   text?: string;
   error?: string;
 }
@@ -37,7 +41,11 @@ function panelStub() {
   let listener: ((message: unknown) => void) | undefined;
   return {
     posted,
-    ready: () => listener?.({ type: "ready" }),
+    // The tree is read from disk per send now, so the handshake settles a microtask later.
+    ready: async () => {
+      listener?.({ type: "ready" });
+      await new Promise((resolve) => setImmediate(resolve));
+    },
     webview: {
       html: "",
       options: {} as Record<string, unknown>,
@@ -73,6 +81,8 @@ interface Registered {
   dialogOptions?: Record<string, unknown>;
   /** Panels created outside a custom editor: the LlamaIndex command's own webview. */
   panels: { viewType: string; title: string; panel: Panel }[];
+  /** File watchers, which is how live reload survives without a `TextDocument`. */
+  watchers: { pattern: unknown; changed?: () => void; disposed: boolean }[];
 }
 
 function activateWithStub(): Registered {
@@ -86,6 +96,7 @@ function activateWithStub(): Registered {
     disposed: 0,
     dialogs: 0,
     panels: [],
+    watchers: [],
   };
   const disposable = { dispose: () => void seen.disposed++ };
 
@@ -123,13 +134,30 @@ function activateWithStub(): Registered {
       },
     },
     workspace: {
-      onDidChangeTextDocument: () => disposable,
       // The real thing reads the bytes; reading them off disk is the same contract.
       fs: { readFile: (uri: { fsPath: string }) => Promise.resolve(new Uint8Array(readFileSync(uri.fsPath))) },
+      createFileSystemWatcher(pattern: unknown) {
+        const watcher = { pattern, changed: undefined as undefined | (() => void), disposed: false };
+        seen.watchers.push(watcher);
+        return {
+          onDidChange: (handler: () => void) => {
+            watcher.changed = handler;
+            return disposable;
+          },
+          dispose: () => void (watcher.disposed = true),
+        };
+      },
     },
     // Real enough that a reader built from `joinPath` finds files on disk, which is what
     // the LlamaIndex command does to every file in a persist directory.
+    RelativePattern: class {
+      constructor(
+        readonly base: unknown,
+        readonly pattern: string,
+      ) {}
+    },
     Uri: {
+      file: (fsPath: string) => ({ scheme: "file", fsPath }),
       joinPath: (base: { fsPath?: string }, ...parts: string[]) => ({
         ...base,
         fsPath: base.fsPath ? join(base.fsPath, ...parts) : join(...parts),
@@ -155,6 +183,29 @@ function activateWithStub(): Registered {
     Module._load = original;
   }
   return seen;
+}
+
+/** Nodes in the generated oversize tree; enough text each to clear 50 MB comfortably. */
+const NODES = 24_000;
+
+const leaf = (id: string, text: string) => ({ id, level: 0, text, children: [] as string[] });
+
+const tree = (nodes: ReturnType<typeof leaf>[], roots = [nodes[0]!.id]) =>
+  ({ raptorTreeVersion: 1, source: "test", trees: [{ name: "t", roots, nodes }] });
+
+/**
+ * Written into `os.tmpdir()` by the test that needs it and deleted again: a 50 MB fixture
+ * in the repository would cost every clone and every package what one generated string does.
+ */
+function hugeTree(): string {
+  const filler = "lorem ipsum dolor sit amet ".repeat(85);
+  const nodes = [{ id: "root", level: 1, text: "root", children: [] as string[] }];
+  for (let i = 0; i < NODES; i++) {
+    const id = `n${i}`;
+    nodes[0]!.children.push(id);
+    nodes.push({ id, level: 0, text: `${id} ${filler}`, children: [] });
+  }
+  return JSON.stringify(tree(nodes, ["root"]));
 }
 
 describe("the extension bundle", () => {
@@ -217,7 +268,7 @@ describe("the extension bundle", () => {
       expect(seen.executed).toEqual([["vscode.openWith", { fsPath: "/trees/cinderella" }, "raptorTree.pickle"]]);
     });
 
-    it("routes the format's own extension to the text-backed editor", async () => {
+    it("routes the format's own extension to the tree editor", async () => {
       await run([{ fsPath: "/trees/classic.raptor-tree.json" }]);
       expect(seen.executed[0]?.[2]).toBe("raptorTree.viewer");
     });
@@ -255,7 +306,7 @@ describe("the extension bundle", () => {
 
       // Nothing is posted until the page announces itself.
       expect(panel.posted).toEqual([]);
-      panel.ready();
+      await panel.ready();
       expect(panel.posted).toHaveLength(1);
 
       const file = JSON.parse(panel.posted[0]!.text as string);
@@ -328,6 +379,61 @@ describe("the extension bundle", () => {
       // No viewer bundle and no script tag: there is nothing to draw and nothing to run.
       expect(panel.webview.html).not.toContain("viewer.js");
       expect(panel.webview.html).not.toMatch(/<script/);
+    });
+  });
+  describe("the tree editor", () => {
+    const provider = () => seen.providers.get("raptorTree.viewer") as ReadonlyProvider;
+
+    it("is not backed by a TextDocument, which is what the 50 MB wall was", () => {
+      // VS Code refuses to load a TextDocument over 50 MB: `getDocument` returns undefined
+      // and the editor dies on an assertion before any of this extension's code runs. The
+      // only durable guard against that coming back is the provider's own shape.
+      expect(typeof provider().openCustomDocument).toBe("function");
+      expect(provider().resolveCustomTextEditor).toBeUndefined();
+    });
+
+    it("opens a tree well above 50 MB and sends it to the webview", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "raptor-huge-"));
+      const path = join(dir, "huge.raptor-tree.json");
+      try {
+        writeFileSync(path, hugeTree());
+        expect(statSync(path).size).toBeGreaterThan(50 * 1024 * 1024);
+
+        const document = await provider().openCustomDocument({ fsPath: path });
+        const panel = panelStub();
+        provider().resolveCustomEditor(document, panel);
+        await panel.ready();
+
+        expect(panel.posted).toHaveLength(1);
+        expect(panel.posted[0]!.name).toBe("huge.raptor-tree.json");
+        const result = validate(JSON.parse(panel.posted[0]!.text as string));
+        expect(result.issues).toEqual([]);
+        expect(result.file?.trees[0]?.nodes).toHaveLength(NODES + 1);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("keeps live reload by watching the file, since there is no TextDocument to watch", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "raptor-reload-"));
+      const path = join(dir, "live.raptor-tree.json");
+      try {
+        writeFileSync(path, JSON.stringify(tree([leaf("a", "first")])));
+        const document = await provider().openCustomDocument({ fsPath: path });
+        const panel = panelStub();
+        seen.watchers.length = 0;
+        provider().resolveCustomEditor(document, panel);
+        await panel.ready();
+        expect(panel.posted[0]!.text).toContain("first");
+
+        writeFileSync(path, JSON.stringify(tree([leaf("a", "second")])));
+        seen.watchers[0]!.changed?.();
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(panel.posted).toHaveLength(2);
+        expect(panel.posted[1]!.text).toContain("second");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
   });
 });

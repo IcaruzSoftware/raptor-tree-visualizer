@@ -183,8 +183,10 @@ otherwise clicking a name you can plainly read does nothing until you zoom right
 ### In VS Code
 
 The extension registers a custom editor for `*.raptor-tree.json`, so opening one shows the
-graph instead of raw JSON. Editing the file in a normal text editor updates the view live,
-because the editor is backed by the same `TextDocument`.
+graph instead of raw JSON. The editor reads the file itself rather than going through a
+`TextDocument`, which VS Code refuses to load past 50 MB — a 51.6 MB tree opens. Saving the
+file from a text editor, a CLI run or anything else that rewrites it on disk redraws the
+graph.
 
 A `tree.pkl` from the official implementation opens directly, with no conversion step: run
 **RAPTOR: Open tree…** from the command palette and pick it, or open the file and choose

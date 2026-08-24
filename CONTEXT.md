@@ -70,7 +70,7 @@ Adapters turn foreign formats into the intermediate one. The extension is a thin
 
 **pickle.ts and official.ts.** pickle.ts is an opcode interpreter for protocols 2 to 5 that cannot execute anything. official.ts rebuilds a Tree from what it returned, deriving each node's level by inverting layer_to_nodes, since a pickled Node does not know its own layer.
 
-**extension/index.ts.** Registers two custom editors and three commands: a CustomTextEditorProvider for *.raptor-tree.json, and a CustomReadonlyEditorProvider for *.pkl/*.pickle whose openCustomDocument reads the bytes and converts them with readOfficialTree, returning a document that carries either the tree as JSON or the refusal message. The LlamaIndex command has no document to be backed by — a persist directory is a folder — so it creates its own panel with window.createWebviewPanel. All three mount the same webview through mount(), which gets a strict CSP and receives the file as JSON text by message after the page announces itself with {type:'ready'} — posting earlier is dropped.
+**extension/index.ts.** Registers two custom editors and three commands. Both editors are CustomReadonlyEditorProvider over one TreeDocument: for *.raptor-tree.json openCustomDocument only keeps the Uri and the bytes are read per send, so the extension host never holds a second copy; for *.pkl/*.pickle it reads the bytes and converts them with readOfficialTree, and the document carries either the tree as JSON or the refusal message. Neither is text-backed, because VS Code will not load a TextDocument over 50 MB. The JSON editor keeps live reload with a FileSystemWatcher on the file, disposed with the panel, since there is no TextDocument left to listen to. The LlamaIndex command has no document to be backed by — a persist directory is a folder — so it creates its own panel with window.createWebviewPanel. All three mount the same webview through mount(), which gets a strict CSP and receives the file as JSON text by message after the page announces itself with {type:'ready'} — posting earlier is dropped.
 
 ## Decisions that carry the design
 
@@ -130,9 +130,17 @@ Numbers taken on the development machine, an AMD Ryzen AI 7 PRO 350 with integra
 
 Canvas 2D with view culling, no WebGL and no spatial index. 12,000 visibility checks cost less than the structure that would avoid them.
 
-**Frame times.** On 12,485 nodes and 12,477 edges at 1600x900, 60 frames per zoom level: 0.8 ms median zoomed in on the root (p95 1.3 ms), 3.2 ms with the whole tree on screen (p95 5.0 ms). The budget for 60 fps is 16.7 ms.
+**Frame times.** On 12,485 nodes and 12,477 edges at 1600x900, 60 frames per zoom level: 0.8 ms median zoomed in on the root (p95 1.3 ms), 3.2 ms with the whole tree on screen (p95 5.0 ms). The budget for 60 fps is 16.7 ms. On 27,999 nodes the same measurement gives 0.5 ms median on the root and 12.4 ms median with the whole tree on screen (p95 25.9 ms) — culling still carries the zoomed-in case entirely, and the fully open view is the one that occasionally misses the budget.
 
-**Layout and hit-testing.** Layout is 30 ms once for 12,485 nodes. Hit-testing a pointer move over all of them costs 0.18 ms, by converting the cursor to world space once instead of projecting every node.
+**Layout and hit-testing.** Layout is 30 ms once for 12,485 nodes and 106 ms for 27,999. Hit-testing a pointer move over all of them costs 0.18 ms, by converting the cursor to world space once instead of projecting every node.
+
+### Opening a large tree
+
+The whole file goes to the webview as one string. That was the suspected next wall after the 50 MB one and it turned out not to be a wall at all.
+
+**The 50 MB wall was the provider type.** A CustomTextEditorProvider is backed by a TextDocument and VS Code will not load one over 50 MB: getDocument returns undefined and the tab dies on an assertion before any extension code runs. Reading the bytes with workspace.fs.readFile from a CustomReadonlyEditorProvider removes the limit outright. The ceiling after that is V8's maximum string length, roughly 512 MB, since the webview still calls JSON.parse on one string.
+
+**What postMessage actually costs.** On the 51.6 MB tree: 62 ms to read and decode the bytes, 187 ms for the extension-host side of the RPC serialisation, 54 ms to deserialise in the renderer, 38 ms for the structured clone into the iframe, 72 ms for the webview's own JSON.parse — under 0.42 s in total, about 190 ms of it blocking the extension host. A 40 MB, 27,999-node tree is validated and laid out 0.36 s after the handshake. asWebviewUri plus fetch in the webview would save a few hundred milliseconds once per open and was not built.
 
 ### Data fidelity and search
 
@@ -146,7 +154,7 @@ The viewer must not change what it shows, and the search must stay responsive on
 
 The extension ships the bundles, not what built them.
 
-**Package contents.** 15 files, 78 KB, of which the extension host bundle is 29 KB — it carries the pickle reader, the official adapter and the LlamaIndex adapter, so both foreign formats are converted in memory. The persist-directory fixtures are test data and .vscodeignore keeps test/** out of the vsix; the npm tarball has always carried test/ and still does. The first attempt was 62 files and 120 KB because .vscodeignore did not exclude dist/core, dist/view, dist/adapters, the CLI, or .claude/launch.json.
+**Package contents.** 16 files, 83 KB, of which the extension host bundle is 29 KB — it carries the pickle reader, the official adapter and the LlamaIndex adapter, so both foreign formats are converted in memory. The persist-directory fixtures are test data and .vscodeignore keeps test/** out of the vsix; the npm tarball has always carried test/ and still does. The first attempt was 62 files and 120 KB because .vscodeignore did not exclude dist/core, dist/view, dist/adapters, the CLI, or .claude/launch.json.
 
 ## Constraints and conventions
 
@@ -218,7 +226,7 @@ The viewer, format, validator, adapters and CLI are complete and verified. The e
 
 **Released.** v1.0.0 on GitHub: the format and validator, the official and jsonl adapters, the radial renderer, search with a results column, redaction, and the CLI. 143 tests, CI on Node 20 and 22.
 
-**Packaged as 1.1.0, not yet published.** The custom editors for *.raptor-tree.json and for the official implementation's *.pkl, the latter offered through Reopen with, the LlamaIndex adapter with its folder picker, and the palette command that opens a tree under any filename. package.json is at 1.1.0 and deliberately not marked preview: 172 tests, a character-exact losslessness check over 18,965 real nodes and measured frame times are a better argument than a badge, and what is actually unfinished is written down instead. The description claims LlamaIndex again now that a persist directory opens, and still does not claim LangChain, which persists no tree at all. Publishing itself needs a Microsoft account and an Azure DevOps organisation behind the reserved IcaruzSoftware publisher, which is a manual step; npm run publish carries the README rewriting flags for when it happens.
+**Packaged as 1.1.0, not yet published.** The custom editors for *.raptor-tree.json and for the official implementation's *.pkl, the latter offered through Reopen with, the LlamaIndex adapter with its folder picker, and the palette command that opens a tree under any filename. package.json is at 1.1.0 and deliberately not marked preview: 175 tests, a character-exact losslessness check over 18,965 real nodes and measured frame times are a better argument than a badge, and what is actually unfinished is written down instead. The description claims LlamaIndex again now that a persist directory opens, and still does not claim LangChain, which persists no tree at all. Publishing itself needs a Microsoft account and an Azure DevOps organisation behind the reserved IcaruzSoftware publisher, which is a manual step; npm run publish carries the README rewriting flags for when it happens.
 
 ### The next real improvement
 
@@ -226,7 +234,7 @@ The extension now opens the two formats that exist on disk; what is left is publ
 
 **The native pickle opens directly (done).** RAPTOR users have tree.pkl, not *.raptor-tree.json, and converting with the CLI first halved the point of shipping an extension. A second provider now reads the bytes and converts them in memory, registered with priority 'option' so it is offered through 'Reopen with' rather than claiming every pickle on the machine. A refused pickle is reported rather than thrown: the editor opens on a page carrying the reader's own message and the way back out, because anyone who points workbench.editorAssociations at this editor sends every pickle here, models included. Priority stays 'option' in the manifest and the association is documented instead, so claiming .pkl is the reader's decision and not ours. The palette command 'RAPTOR: Open tree...' covers what a pattern cannot: the official README saves to an extension-less path ('demo/cinderella'), and passing the view type to vscode.openWith explicitly opens a file with any name at all. Being offered rather than default is deliberate and stays that way — .pkl belongs to every pickle Python ever wrote, and an extension that makes itself the default way to open one is a bad guest; the reader claims it with workbench.editorAssociations if they want to.
 
-**Why that needed a different provider type.** A pickle is binary, and CustomTextEditorProvider cannot be used for it: it is backed by a TextDocument, which decodes the file as text and destroys the content. Binary formats need CustomReadonlyEditorProvider with an openCustomDocument that reads the bytes itself. Both providers are registered side by side from the same activate.
+**Why that needed a different provider type.** A pickle is binary, and CustomTextEditorProvider cannot be used for it: it is backed by a TextDocument, which decodes the file as text and destroys the content. Binary formats need CustomReadonlyEditorProvider with an openCustomDocument that reads the bytes itself. Our own JSON has since joined it for a second reason — a TextDocument will not load past 50 MB — so both providers are now the same shape over one TreeDocument, registered side by side from the same activate.
 
 **A LlamaIndex adapter (done).** The hierarchy is rebuilt from metadata.level and metadata.parent_id in docstore.json, checked against a persist directory the pack actually wrote rather than against its documentation — which is how the level off-by-one and the absence of any child list were found. A persist directory is a folder and a custom editor cannot open one, so this is a command, RAPTOR: Open LlamaIndex index..., with a folder picker, an in-memory conversion and a panel of its own from window.createWebviewPanel. Its failure is a message and no panel, unlike the pickle editor's refusal page, because nothing has been opened yet at that point. The caveat that remains: only the default SimpleVectorStore layout is verified, and another vector store may put the nodes somewhere else entirely.
 
@@ -234,7 +242,7 @@ The extension now opens the two formats that exist on disk; what is left is publ
 
 Two things that are suspected rather than measured.
 
-**50 MB through postMessage.** The extension sends the whole file to the webview as one string — document.getText() for JSON, JSON.stringify of the converted tree for a pickle. On the 50 MB real tree that serialisation may stall or fail; it has not been tried. The pickle path also holds the bytes and the tree in the extension host at once. The fix if it does: hand the webview an asWebviewUri for the file and fetch it there, with localResourceRoots pointing at the file's folder.
+**The ceiling above 512 MB.** The webview parses the tree as one JSON string, so the limit is now V8's maximum string length rather than anything VS Code imposes. A million-node tree would be some 2.2 GB and cannot be opened this way at all. Getting there means an incremental parser, and only then is it worth splitting structure from text — see ROADMAP.md, which records why that split is deferred and why search is the expensive half of it.
 
 **The fully open tree at 12,485 nodes.** Zoomed out, 1,035 mid-level nodes and 11,346 leaves are solid rings. That is honest and unavoidable on a circle, and zooming in works — but if it proves too empty, the fallback is bundling leaves into a collar with a count, expandable on click. Both use the same layout, so the change would be small.
 
@@ -246,7 +254,7 @@ Environment, commands and the two ways to run the thing.
 
 Everything goes through npm scripts; there is no hidden build step.
 
-**Build and test.** npm install runs prepare, which builds both bundles, so a fresh clone has a working raptor-tree command. npm test runs 172 vitest tests, npm run typecheck is tsc --noEmit, npm run build is tsc plus both esbuild bundles.
+**Build and test.** npm install runs prepare, which builds both bundles, so a fresh clone has a working raptor-tree command. npm test runs 175 vitest tests, npm run typecheck is tsc --noEmit, npm run build is tsc plus both esbuild bundles.
 
 **Running the viewer.** npm run dev builds and serves the repository on port 5173, loading the strawberry example when no ?file= is given. scripts/serve.js takes several roots, so 'node scripts/serve.js . ~/raptor-trees' also serves trees kept outside the repository.
 
